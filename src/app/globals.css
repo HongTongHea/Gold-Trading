@@ -1,0 +1,186 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   TH-VIEW-TRADER — CHARCOAL DESIGN TOKENS
+   Monochrome dark chrome & crisp contrast
+   ========================================================================== */
+
+:root,
+[data-theme="obsidian"] {
+  --tv-bg: #0c0c0e;
+  --tv-canvas: #0f0f12;
+  --tv-surface: #121215;
+  --tv-surface-elev: #18181c;
+  --tv-hover: #222227;
+  --tv-active: #29292f;
+  --tv-border: #232328;
+  --tv-border-strong: #323239;
+  --tv-fg: #ececef;
+  --tv-fg-secondary: #a1a1aa;
+  --tv-fg-muted: #6e6e77;
+  --tv-accent: #5b8def;
+  --tv-accent-soft: rgba(91, 141, 239, 0.14);
+  --tv-gold: #e4e4e7;
+  --tv-gold-soft: rgba(228, 228, 231, 0.12);
+  --tv-up: #089981;
+  --tv-up-bright: #26a69a;
+  --tv-up-soft: rgba(8, 153, 129, 0.15);
+  --tv-down: #f23645;
+  --tv-down-bright: #ff5252;
+  --tv-down-soft: rgba(242, 54, 69, 0.15);
+  --tv-grid: rgba(255, 255, 255, 0.038);
+  --tv-crosshair: rgba(161, 161, 170, 0.45);
+  --tv-scrollbar: #2c2c33;
+  --tv-scrollbar-hover: #3f3f48;
+}
+
+[data-theme="midnight"] {
+  --tv-bg: #07080d;
+  --tv-canvas: #0a0b12;
+  --tv-surface: #0e1018;
+  --tv-surface-elev: #151824;
+  --tv-hover: #1d2131;
+  --tv-active: #24293d;
+  --tv-border: #1d2133;
+  --tv-border-strong: #2d334c;
+  --tv-fg: #f1f3f9;
+  --tv-fg-secondary: #98a0b8;
+  --tv-fg-muted: #5d657e;
+  --tv-accent: #8b5cf6;
+  --tv-accent-soft: rgba(139, 92, 246, 0.16);
+  --tv-gold: #f5b942;
+  --tv-gold-soft: rgba(245, 185, 66, 0.14);
+  --tv-up: #00c49a;
+  --tv-up-bright: #10e8b3;
+  --tv-up-soft: rgba(0, 196, 154, 0.15);
+  --tv-down: #ff4769;
+  --tv-down-bright: #ff607d;
+  --tv-down-soft: rgba(255, 71, 105, 0.15);
+  --tv-grid: rgba(255, 255, 255, 0.035);
+  --tv-crosshair: rgba(148, 163, 184, 0.45);
+  --tv-scrollbar: #23283d;
+  --tv-scrollbar-hover: #343c5c;
+}
+
+[data-theme="light"] {
+  --tv-bg: #f1f3f6;
+  --tv-canvas: #ffffff;
+  --tv-surface: #f8f9fb;
+  --tv-surface-elev: #ffffff;
+  --tv-hover: #eceff4;
+  --tv-active: #e2e6ee;
+  --tv-border: #dfe3eb;
+  --tv-border-strong: #c7cedb;
+  --tv-fg: #111827;
+  --tv-fg-secondary: #4b5563;
+  --tv-fg-muted: #9ca3af;
+  --tv-accent: #2563eb;
+  --tv-accent-soft: rgba(37, 99, 235, 0.12);
+  --tv-gold: #18181b;
+  --tv-gold-soft: rgba(24, 24, 27, 0.08);
+  --tv-up: #089981;
+  --tv-up-bright: #10b981;
+  --tv-up-soft: rgba(8, 153, 129, 0.12);
+  --tv-down: #f23645;
+  --tv-down-bright: #ef4444;
+  --tv-down-soft: rgba(242, 54, 69, 0.12);
+  --tv-grid: rgba(17, 24, 39, 0.055);
+  --tv-crosshair: rgba(75, 85, 99, 0.5);
+  --tv-scrollbar: #cbd5e1;
+  --tv-scrollbar-hover: #94a3b8;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: var(--tv-border);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background-color: var(--tv-bg);
+  color: var(--tv-fg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--tv-scrollbar);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--tv-scrollbar-hover);
+}
+
+/* Subtle pulsing live dot */
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(1.22);
+  }
+}
+
+.tv-live-dot {
+  animation: livePulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Flyout & Popover surface */
+.tv-popover {
+  background-color: var(--tv-surface-elev);
+  border: 1px solid var(--tv-border-strong);
+  box-shadow: 0 20px 50px -10px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.03);
+}
+
+@layer components {
+  .tv-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1;
+    border-radius: 4px;
+    background: var(--tv-bg);
+    border: 1px solid var(--tv-border-strong);
+    color: var(--tv-fg-muted);
+    font-family: Inter, system-ui, sans-serif;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
