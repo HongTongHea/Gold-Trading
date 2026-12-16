@@ -40,14 +40,20 @@ const INDICATOR_TITLES: Record<keyof IndicatorConfig, string> = {
   pivots: "Pivot Points Standard",
 };
 
-const InfoDot: React.FC<{ tip: string }> = ({ tip }) => (
-  <span
+const InfoDot: React.FC<{ tip: string; onToggleTip?: () => void }> = ({ tip, onToggleTip }) => (
+  <button
+    type="button"
     title={tip}
     aria-label={tip}
-    className="inline-flex items-center justify-center w-[15px] h-[15px] rounded-full bg-white/[0.08] text-[#8d919e] hover:text-white hover:bg-white/[0.16] text-[10px] font-serif italic select-none cursor-help transition shrink-0"
+    onClick={(e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onToggleTip?.();
+    }}
+    className="inline-flex items-center justify-center w-[18px] h-[18px] sm:w-[15px] sm:h-[15px] rounded-full bg-white/[0.08] text-[#8d919e] hover:text-white hover:bg-white/[0.16] text-[10px] font-serif italic select-none cursor-help transition shrink-0"
   >
     i
-  </span>
+  </button>
 );
 
 const VelaCheckbox: React.FC<{
@@ -55,25 +61,37 @@ const VelaCheckbox: React.FC<{
   checked: boolean;
   tip: string;
   onChange: (next: boolean) => void;
-}> = ({ label, checked, tip, onChange }) => (
-  <label className="flex items-center gap-2.5 py-1.5 cursor-pointer select-none group">
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={`w-[18px] h-[18px] rounded-[4px] border flex items-center justify-center transition shrink-0 ${
-        checked
-          ? "bg-white border-white text-[#111216]"
-          : "bg-[#17181d] border-white/[0.22] text-transparent hover:border-white/[0.4]"
-      }`}
-    >
-      <Check className="w-3.5 h-3.5 stroke-[3]" />
-    </button>
-    <span className="text-[13px] text-[#e2e4ec] group-hover:text-white transition">{label}</span>
-    <InfoDot tip={tip} />
-  </label>
-);
+}> = ({ label, checked, tip, onChange }) => {
+  const [showTip, setShowTip] = useState(false);
+  return (
+    <div className="py-2 sm:py-1.5">
+      <div className="flex items-center justify-between sm:justify-start gap-2.5">
+        <label className="flex items-center gap-2.5 cursor-pointer select-none group min-h-[28px] sm:min-h-0">
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={checked}
+            onClick={() => onChange(!checked)}
+            className={`w-[20px] h-[20px] sm:w-[18px] sm:h-[18px] rounded-[5px] sm:rounded-[4px] border flex items-center justify-center transition shrink-0 ${
+              checked
+                ? "bg-white border-white text-[#111216]"
+                : "bg-[#17181d] border-white/[0.22] text-transparent hover:border-white/[0.4]"
+            }`}
+          >
+            <Check className="w-3.5 h-3.5 stroke-[3]" />
+          </button>
+          <span className="text-[13.5px] sm:text-[13px] text-[#e2e4ec] group-hover:text-white transition">
+            {label}
+          </span>
+        </label>
+        <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
+      </div>
+      {showTip && (
+        <p className="text-[11.5px] text-[#8b8f9c] mt-1 pl-[30px] sm:pl-7 leading-relaxed">{tip}</p>
+      )}
+    </div>
+  );
+};
 
 const VelaNumberRow: React.FC<{
   label: string;
@@ -83,26 +101,39 @@ const VelaNumberRow: React.FC<{
   step?: number;
   tip: string;
   onChange: (next: number) => void;
-}> = ({ label, value, min = 0, max = 50000, step = 1, tip, onChange }) => (
-  <div className="grid grid-cols-[1fr_236px] items-center gap-3 py-1.5">
-    <span className="text-[13px] text-[#e2e4ec]">{label}</span>
-    <div className="flex items-center gap-2">
-      <input
-        type="number"
-        value={value}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(e) => {
-          const parsed = Number(e.target.value);
-          if (Number.isFinite(parsed)) onChange(parsed);
-        }}
-        className="w-[122px] h-[34px] px-2.5 rounded-[7px] bg-[#17181d] border border-white/[0.16] focus:border-white/[0.38] text-[13px] font-mono text-white outline-none transition"
-      />
-      <InfoDot tip={tip} />
+}> = ({ label, value, min = 0, max = 50000, step = 1, tip, onChange }) => {
+  const [showTip, setShowTip] = useState(false);
+  return (
+    <div className="py-2 sm:py-1.5">
+      <div className="flex flex-col gap-1.5 sm:grid sm:grid-cols-[1fr_236px] sm:items-center sm:gap-3">
+        <div className="flex items-center justify-between sm:block">
+          <span className="text-[13.5px] sm:text-[13px] text-[#e2e4ec]">{label}</span>
+          <span className="sm:hidden">
+            <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            value={value}
+            min={min}
+            max={max}
+            step={step}
+            onChange={(e) => {
+              const parsed = Number(e.target.value);
+              if (Number.isFinite(parsed)) onChange(parsed);
+            }}
+            className="w-full sm:w-[122px] h-[40px] sm:h-[34px] px-3 sm:px-2.5 rounded-[8px] sm:rounded-[7px] bg-[#17181d] border border-white/[0.16] focus:border-white/[0.38] text-[14px] sm:text-[13px] font-mono text-white outline-none transition"
+          />
+          <span className="hidden sm:inline-flex">
+            <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
+          </span>
+        </div>
+      </div>
+      {showTip && <p className="text-[11.5px] text-[#8b8f9c] mt-1 leading-relaxed">{tip}</p>}
     </div>
-  </div>
-);
+  );
+};
 
 const VelaSelectRow: React.FC<{
   label: string;
@@ -112,55 +143,66 @@ const VelaSelectRow: React.FC<{
   onChange: (next: string) => void;
 }> = ({ label, value, options, tip, onChange }) => {
   const [open, setOpen] = useState(false);
+  const [showTip, setShowTip] = useState(false);
 
   return (
-    <div className="grid grid-cols-[1fr_236px] items-center gap-3 py-1.5">
-      <span className="text-[13px] text-[#e2e4ec]">{label}</span>
-      <div className="flex items-center gap-2">
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setOpen((o) => !o)}
-            className="w-[210px] h-[34px] pl-2.5 pr-2.5 rounded-[7px] bg-[#17181d] border border-white/[0.16] hover:border-white/[0.28] focus:border-white/[0.38] text-[12.5px] text-white outline-none cursor-pointer transition flex items-center justify-between gap-2 text-left"
-          >
-            <span className="truncate">{value}</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 text-[#9ca0ae] shrink-0 transition-transform ${
-                open ? "rotate-180" : ""
-              }`}
-            />
-          </button>
-          {open && (
-            <>
-              <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-              <div className="absolute left-0 top-[38px] z-20 w-[210px] rounded-[8px] bg-[#1b1c22] border border-white/[0.14] shadow-[0_12px_32px_rgba(0,0,0,0.65)] py-1 overflow-hidden">
-                {options.map((opt) => {
-                  const active = opt === value;
-                  return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => {
-                        onChange(opt);
-                        setOpen(false);
-                      }}
-                      className={`w-full px-2.5 py-2 text-left text-[12.5px] flex items-center justify-between transition ${
-                        active
-                          ? "bg-white/[0.08] text-white font-medium"
-                          : "text-[#cfd3de] hover:bg-white/[0.05] hover:text-white"
-                      }`}
-                    >
-                      <span className="truncate">{opt}</span>
-                      {active && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
+    <div className="py-2 sm:py-1.5">
+      <div className="flex flex-col gap-1.5 sm:grid sm:grid-cols-[1fr_236px] sm:items-center sm:gap-3">
+        <div className="flex items-center justify-between sm:block">
+          <span className="text-[13.5px] sm:text-[13px] text-[#e2e4ec]">{label}</span>
+          <span className="sm:hidden">
+            <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
+          </span>
         </div>
-        <InfoDot tip={tip} />
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 sm:flex-none">
+            <button
+              type="button"
+              onClick={() => setOpen((o) => !o)}
+              className="w-full sm:w-[210px] h-[40px] sm:h-[34px] px-3 sm:px-2.5 rounded-[8px] sm:rounded-[7px] bg-[#17181d] border border-white/[0.16] hover:border-white/[0.28] focus:border-white/[0.38] text-[13.5px] sm:text-[12.5px] text-white outline-none cursor-pointer transition flex items-center justify-between gap-2 text-left"
+            >
+              <span className="truncate">{value}</span>
+              <ChevronDown
+                className={`w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#9ca0ae] shrink-0 transition-transform ${
+                  open ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+            {open && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+                <div className="absolute left-0 top-[44px] sm:top-[38px] z-20 w-full sm:w-[210px] rounded-[9px] sm:rounded-[8px] bg-[#1b1c22] border border-white/[0.14] shadow-[0_12px_32px_rgba(0,0,0,0.65)] py-1 overflow-hidden">
+                  {options.map((opt) => {
+                    const active = opt === value;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          onChange(opt);
+                          setOpen(false);
+                        }}
+                        className={`w-full px-3 sm:px-2.5 py-2.5 sm:py-2 text-left text-[13px] sm:text-[12.5px] flex items-center justify-between transition ${
+                          active
+                            ? "bg-white/[0.08] text-white font-medium"
+                            : "text-[#cfd3de] hover:bg-white/[0.05] hover:text-white"
+                        }`}
+                      >
+                        <span className="truncate">{opt}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-white shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+          <span className="hidden sm:inline-flex">
+            <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
+          </span>
+        </div>
       </div>
+      {showTip && <p className="text-[11.5px] text-[#8b8f9c] mt-1 leading-relaxed">{tip}</p>}
     </div>
   );
 };
@@ -230,14 +272,18 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/68 backdrop-blur-[3px] p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/72 backdrop-blur-[3px] p-0 sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[540px] max-h-[88vh] bg-[#16171c] border border-white/[0.11] rounded-[12px] shadow-[0_24px_70px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden text-[#e6e8ef]">
+      <div className="w-full max-w-[540px] max-h-[90dvh] sm:max-h-[88vh] bg-[#16171c] border-t sm:border border-white/[0.12] rounded-t-[16px] sm:rounded-[12px] shadow-[0_24px_70px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden text-[#e6e8ef]">
+        {/* Mobile grab handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+          <span className="w-10 h-1 rounded-full bg-white/[0.18]" />
+        </div>
         {/* Header */}
-        <div className="px-5 pt-4 pb-2.5 flex items-center justify-between shrink-0">
+        <div className="px-4 sm:px-5 pt-2.5 sm:pt-4 pb-2.5 flex items-center justify-between shrink-0">
           <h2 className="text-[16px] sm:text-[17px] font-semibold tracking-[-0.01em] text-white truncate pr-2">
             {title}
           </h2>
@@ -1202,26 +1248,26 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-between gap-3 shrink-0 bg-[#14151a]">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3.5 border-t border-white/[0.08] flex items-center justify-between gap-2.5 sm:gap-3 shrink-0 bg-[#14151a]">
           <button
             type="button"
             onClick={handleResetDefaults}
-            className="h-[34px] px-3.5 rounded-[7px] border border-white/[0.14] hover:border-white/[0.28] text-[12.5px] font-medium text-[#cfd3de] hover:text-white transition"
+            className="h-[40px] sm:h-[34px] px-3 sm:px-3.5 rounded-[8px] sm:rounded-[7px] border border-white/[0.14] hover:border-white/[0.28] text-[12.5px] font-medium text-[#cfd3de] hover:text-white transition"
           >
             Reset defaults
           </button>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="h-[34px] px-4 rounded-[7px] border border-white/[0.14] hover:border-white/[0.28] text-[12.5px] font-medium text-[#cfd3de] hover:text-white transition"
+              className="h-[40px] sm:h-[34px] px-4 rounded-[8px] sm:rounded-[7px] border border-white/[0.14] hover:border-white/[0.28] text-[13px] sm:text-[12.5px] font-medium text-[#cfd3de] hover:text-white transition"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleConfirm}
-              className="h-[34px] px-5 rounded-[7px] bg-white hover:bg-[#e5e7ef] text-[#111216] text-[13px] font-semibold transition"
+              className="h-[40px] sm:h-[34px] px-5 sm:px-5 rounded-[8px] sm:rounded-[7px] bg-white hover:bg-[#e5e7ef] text-[#111216] text-[13.5px] sm:text-[13px] font-semibold transition"
             >
               OK
             </button>

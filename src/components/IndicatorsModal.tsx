@@ -375,7 +375,9 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setTimeout(() => searchRef.current?.focus(), 30);
+      if (typeof window !== "undefined" && window.innerWidth >= 768) {
+        setTimeout(() => searchRef.current?.focus(), 30);
+      }
     } else {
       setOpenInfoCardId(null);
     }
@@ -509,52 +511,138 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
     }
   };
 
+  const activeIndicatorCount = Object.values(indicators).filter(Boolean).length + customScripts.filter((s) => s.enabled).length;
+  const isFamilySection = section.startsWith("family:");
+
+  const MOBILE_PRIMARY_TABS: { id: VelaSection; label: string; count?: number }[] = [
+    { id: "discover", label: "Discover" },
+    { id: "toolkits", label: "Toolkits", count: 6 },
+    { id: "order-flow", label: "Order flow", count: 17 },
+    { id: "basic", label: "Basic", count: 111 },
+    { id: "all-scripts", label: "All scripts" },
+    { id: "concepts", label: "Concepts" },
+    { id: "favorites", label: "Favorites", count: favorites.length || undefined },
+    { id: "my-scripts", label: "My scripts", count: customScripts.length || undefined },
+    { id: "bring-script", label: "Bring script" },
+    { id: "family:SMC / ICT", label: "Families" },
+  ];
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-[3px] p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-[3px] p-0 md:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[1060px] h-[min(86vh,720px)] bg-[#14151a] border border-white/[0.11] rounded-[12px] shadow-[0_28px_80px_rgba(0,0,0,0.82)] flex flex-col overflow-hidden text-[#e6e8ef]">
-        {/* Top Bar */}
-        <div className="h-[58px] shrink-0 px-4 sm:px-5 border-b border-white/[0.08] flex items-center gap-4">
-          <h2 className="text-[16px] font-semibold text-white tracking-[-0.01em] shrink-0">
-            Indicators
-          </h2>
-          <div className="flex-1 max-w-[660px] mx-auto relative">
+      <div className="w-full max-w-[1060px] h-[94dvh] md:h-[min(86vh,720px)] bg-[#14151a] border-t md:border border-white/[0.12] rounded-t-[16px] md:rounded-[12px] shadow-[0_28px_80px_rgba(0,0,0,0.82)] flex flex-col overflow-hidden text-[#e6e8ef]">
+        {/* Mobile grab handle */}
+        <div className="md:hidden flex justify-center pt-2 pb-1 shrink-0">
+          <span className="w-10 h-1 rounded-full bg-white/[0.18]" />
+        </div>
+
+        {/* Top Bar (Stacked cleanly on mobile, inline on desktop) */}
+        <div className="shrink-0 px-3.5 md:px-5 py-2.5 md:py-0 md:h-[58px] border-b border-white/[0.08] flex flex-col md:flex-row md:items-center gap-2.5 md:gap-4">
+          <div className="flex items-center justify-between md:contents">
+            <div className="flex items-center gap-2 shrink-0">
+              <h2 className="text-[16px] font-semibold text-white tracking-[-0.01em]">
+                Indicators
+              </h2>
+              <span className="md:hidden px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-medium text-emerald-300">
+                {activeIndicatorCount} active
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Indicators"
+              className="md:order-3 w-9 h-9 md:w-8 md:h-8 rounded-[8px] flex items-center justify-center text-[#9ca0ae] hover:text-white bg-white/[0.05] md:bg-transparent hover:bg-white/[0.09] transition shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="w-full md:flex-1 md:max-w-[660px] md:mx-auto relative md:order-2">
             <Search className="w-4 h-4 text-[#7c808d] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               ref={searchRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search indicators, concepts or aliases"
-              className="w-full h-[38px] pl-10 pr-8 rounded-[9px] bg-[#1a1b21] border border-white/[0.14] focus:border-white/[0.34] text-[13.5px] text-white placeholder:text-[#7c808d] outline-none transition"
+              className="w-full h-[40px] md:h-[38px] pl-10 pr-9 rounded-[9px] bg-[#1a1b21] border border-white/[0.14] focus:border-white/[0.34] text-[14px] md:text-[13.5px] text-white placeholder:text-[#7c808d] outline-none transition"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b8f9c] hover:text-white"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-[#8b8f9c] hover:text-white"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Indicators"
-            className="w-8 h-8 rounded-[7px] flex items-center justify-center text-[#9ca0ae] hover:text-white hover:bg-white/[0.07] transition shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
-        {/* Body: Left Sidebar + Center List/Grid + Optional Right Inspector */}
+        {/* Mobile Horizontal Category Pill Bar (< md only) */}
+        {!trimmedQuery && (
+          <div className="md:hidden shrink-0 border-b border-white/[0.08] bg-[#121318]">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 py-2">
+              {MOBILE_PRIMARY_TABS.map((tab) => {
+                const isActive =
+                  tab.id.startsWith("family:") ? isFamilySection : section === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSection(tab.id)}
+                    className={`shrink-0 h-[32px] px-3 rounded-full text-[12.5px] font-medium flex items-center gap-1.5 transition ${
+                      isActive
+                        ? "bg-white text-[#111216] font-semibold"
+                        : "bg-[#1a1b22] text-[#a6aab8] border border-white/[0.08] active:bg-white/[0.12]"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined && (
+                      <span
+                        className={`text-[10.5px] font-mono ${
+                          isActive ? "text-[#111216]/70" : "text-[#7c808d]"
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {isFamilySection && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 pb-2">
+                {VELA_FAMILIES.map((fam) => {
+                  const famId = `family:${fam.id}` as VelaSection;
+                  const active = section === famId;
+                  return (
+                    <button
+                      key={fam.id}
+                      type="button"
+                      onClick={() => setSection(famId)}
+                      className={`shrink-0 h-[27px] px-2.5 rounded-[7px] text-[11.5px] flex items-center gap-1.5 transition ${
+                        active
+                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/45 font-medium"
+                          : "bg-white/[0.04] text-[#9ca0ae] border border-white/[0.06]"
+                      }`}
+                    >
+                      <span>{fam.label}</span>
+                      <span className="text-[10px] font-mono opacity-75">{fam.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Body: Left Sidebar (md+) + Full-Width Mobile/Desktop Content + Optional Desktop Right Inspector */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
-          {/* Left Navigation Sidebar */}
-          <aside className="w-[186px] sm:w-[202px] shrink-0 border-r border-white/[0.08] bg-[#121318] overflow-y-auto px-2.5 py-3 space-y-4">
+          {/* Left Navigation Sidebar (Desktop & Tablet md+ only) */}
+          <aside className="hidden md:block w-[202px] shrink-0 border-r border-white/[0.08] bg-[#121318] overflow-y-auto px-2.5 py-3 space-y-4">
             {/* YOURS */}
             <div>
               <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.09em] text-[#6d717f]">
@@ -1227,7 +1315,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                           <span>{grpName}</span>
                           <span className="font-mono">{items.length}</span>
                         </div>
-                        <div className="space-y-0.5">
+                        <div className="space-y-1.5 md:space-y-0.5">
                           {items.map((item) => {
                             const active = !!indicators[item.indicatorKey];
                             const isSelected = selectedItem?.id === item.id;
@@ -1237,33 +1325,69 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                                 key={item.id}
                                 onMouseEnter={() => setSelectedId(item.id)}
                                 onClick={() => handleCardAdd(item)}
-                                className={`px-3 py-2 rounded-[7px] flex items-center justify-between gap-2 cursor-pointer transition ${
-                                  isSelected
-                                    ? "bg-white/[0.08] text-white"
-                                    : "hover:bg-white/[0.04] text-[#d5d8e2]"
+                                className={`px-3 py-2.5 md:py-2 rounded-[9px] md:rounded-[7px] flex items-center justify-between gap-2.5 cursor-pointer transition border md:border-transparent ${
+                                  active
+                                    ? "bg-emerald-500/[0.07] border-emerald-500/35 text-white"
+                                    : isSelected
+                                    ? "bg-white/[0.08] border-white/[0.08] text-white"
+                                    : "bg-[#181920] md:bg-transparent border-white/[0.06] hover:bg-white/[0.04] text-[#d5d8e2]"
                                 }`}
                               >
-                                <div className="min-w-0 flex items-center gap-2">
-                                  <span className="text-[13px] font-medium truncate">{item.name}</span>
-                                  {item.shortAlias && (
-                                    <span className="text-[11px] font-mono text-[#7c808d] shrink-0">
-                                      ({item.shortAlias})
-                                    </span>
-                                  )}
-                                  {item.badge && (
-                                    <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-[#9ca0ae] shrink-0">
-                                      {item.badge}
-                                    </span>
-                                  )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[13.5px] md:text-[13px] font-medium truncate">{item.name}</span>
+                                    {item.shortAlias && (
+                                      <span className="text-[11px] font-mono text-[#7c808d] shrink-0">
+                                        ({item.shortAlias})
+                                      </span>
+                                    )}
+                                    {item.badge && (
+                                      <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-[#9ca0ae] shrink-0">
+                                        {item.badge}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="lg:hidden text-[11.5px] text-[#8b8f9c] line-clamp-1 mt-0.5">
+                                    {item.description}
+                                  </p>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
+                                <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
                                   {item.date && (
-                                    <span className="text-[11px] text-[#6d717f] hidden sm:inline">
+                                    <span className="text-[11px] text-[#6d717f] hidden md:inline">
                                       {item.date}
                                     </span>
                                   )}
+                                  {active && onOpenIndicatorSettings && (
+                                    <button
+                                      type="button"
+                                      title={`${item.name} Settings`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onClose();
+                                        onOpenIndicatorSettings(item.indicatorKey);
+                                      }}
+                                      className="lg:hidden w-8 h-8 rounded-[7px] bg-white/[0.07] text-[#cfd3de] flex items-center justify-center"
+                                    >
+                                      <Settings className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <span
+                                    className={`lg:hidden px-2.5 h-[28px] rounded-[7px] text-[11.5px] font-semibold inline-flex items-center gap-1 ${
+                                      active
+                                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                        : "bg-white/[0.08] text-white"
+                                    }`}
+                                  >
+                                    {active ? (
+                                      <>
+                                        <Check className="w-3 h-3" /> On
+                                      </>
+                                    ) : (
+                                      "+ Add"
+                                    )}
+                                  </span>
                                   {active && (
-                                    <span className="w-2 h-2 rounded-full bg-emerald-400" title="Active on chart" />
+                                    <span className="hidden lg:inline-block w-2 h-2 rounded-full bg-emerald-400" title="Active on chart" />
                                   )}
                                   <button
                                     type="button"
@@ -1271,7 +1395,9 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
                                       e.stopPropagation();
                                       toggleFavorite(item.id);
                                     }}
-                                    className={isFav ? "text-amber-400" : "text-[#6d717f] hover:text-white"}
+                                    className={`w-7 h-7 md:w-auto md:h-auto flex items-center justify-center ${
+                                      isFav ? "text-amber-400" : "text-[#6d717f] hover:text-white"
+                                    }`}
                                   >
                                     <Star className={`w-3.5 h-3.5 ${isFav ? "fill-amber-400" : ""}`} />
                                   </button>
@@ -1363,9 +1489,21 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
           )}
         </div>
 
-        {/* Vela Keyboard Footer */}
-        <div className="h-[38px] shrink-0 px-4 border-t border-white/[0.08] bg-[#111216] flex items-center justify-between text-[11px] text-[#7c808d]">
-          <div className="hidden sm:flex items-center gap-3.5">
+        {/* Footer (Mobile Done Action Bar + Desktop Vela Keyboard Bar) */}
+        <div className="shrink-0 px-4 py-2.5 md:py-0 md:h-[38px] border-t border-white/[0.08] bg-[#111216] flex items-center justify-between text-[11px] text-[#7c808d] pb-[max(0.625rem,env(safe-area-inset-bottom))] md:pb-0">
+          <div className="flex md:hidden items-center justify-between w-full gap-3">
+            <span className="text-[12px] text-[#9ca0ae]">
+              <strong className="text-white font-semibold">{activeIndicatorCount}</strong> active on chart
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-[36px] px-5 rounded-[8px] bg-white hover:bg-[#e5e7ef] text-[#111216] text-[13px] font-semibold transition"
+            >
+              Done
+            </button>
+          </div>
+          <div className="hidden md:flex items-center gap-3.5">
             <span className="flex items-center gap-1.5">
               <kbd className="px-1.5 py-0.5 rounded bg-white/[0.07] text-[#cfd3de] font-mono text-[10px]">↑↓</kbd>
               Browse
@@ -1387,7 +1525,7 @@ export const IndicatorsModal: React.FC<IndicatorsModalProps> = ({
               Close
             </span>
           </div>
-          <div className="font-mono text-[#7c808d] ml-auto">
+          <div className="hidden md:block font-mono text-[#7c808d] ml-auto">
             811 scripts · newest Dec 10, 2026
           </div>
         </div>

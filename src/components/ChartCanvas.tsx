@@ -64,6 +64,7 @@ import {
   Minus,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   ChevronsRight,
   BellPlus,
   Copy,
@@ -299,6 +300,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const [signalSensitivity, setSignalSensitivity] = useState<number>(10);
   const [sensitivityHydrated, setSensitivityHydrated] = useState<boolean>(false);
   const [signalSettingsOpen, setSignalSettingsOpen] = useState<boolean>(false);
+  const [mobileIndicatorsOpen, setMobileIndicatorsOpen] = useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -837,22 +839,6 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     // 1. Background
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, size.width, size.height);
-
-    // Subtle center watermark
-    ctx.save();
-    ctx.fillStyle = isLight ? "rgba(17,24,39,0.032)" : "rgba(255,255,255,0.022)";
-    ctx.font = `700 ${isMultiLayout ? 24 : 44}px Inter, system-ui, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(cell.symbol, plotW / 2, mainH / 2 - 10);
-    ctx.font = `500 ${isMultiLayout ? 10.5 : 13.5}px Inter, system-ui, sans-serif`;
-    ctx.fillText(`${market.name.toUpperCase()} • ${cell.timeframe}`, plotW / 2, mainH / 2 + (isMultiLayout ? 14 : 24));
-    if (replayMode === "active") {
-      ctx.fillStyle = isLight ? "rgba(37, 99, 235, 0.14)" : "rgba(96, 165, 250, 0.14)";
-      ctx.font = `600 ${isMultiLayout ? 11 : 15}px Inter, system-ui, sans-serif`;
-      ctx.fillText("« Replay", plotW / 2, mainH / 2 + (isMultiLayout ? 30 : 46));
-    }
-    ctx.restore();
 
     // 2. Price Grid (Vela / TradingView clean nice-number intervals with major & minor ticks)
     const niceTicks = computeNicePriceTicks(yMin, yMax, mainH);
@@ -3864,6 +3850,153 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             </div>
           )}
         </div>
+
+        {/* Mobile Active Indicators Compact Collapsible Chip (< sm only) */}
+        {(() => {
+          const mobileIndRows: {
+            key: keyof ChartCellState["indicators"];
+            label: string;
+            dot: string;
+          }[] = [];
+          if (cell.indicators.smartSignals) {
+            mobileIndRows.push({ key: "smartSignals", label: "Signals & Overlays [7.3]", dot: "bg-blue-400" });
+          }
+          if (cell.indicators.priceActionConcepts) {
+            mobileIndRows.push({ key: "priceActionConcepts", label: "Price Action Concepts™", dot: "bg-emerald-400" });
+          }
+          if (cell.indicators.oscillatorMatrix) {
+            mobileIndRows.push({ key: "oscillatorMatrix", label: "Oscillator Matrix™", dot: "bg-sky-400" });
+          }
+          if (cell.indicators.tradeLevels) {
+            mobileIndRows.push({
+              key: "tradeLevels",
+              label: displayedSetup ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Entry / TP / SL` : "Entry / TP / SL",
+              dot: displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up",
+            });
+          }
+          if (cell.indicators.chochSweep) mobileIndRows.push({ key: "chochSweep", label: "CHoCH Sweep", dot: "bg-emerald-400" });
+          if (cell.indicators.msFibQuarters) mobileIndRows.push({ key: "msFibQuarters", label: "MS Fib Quarters", dot: "bg-amber-400" });
+          if (cell.indicators.nyOpens) mobileIndRows.push({ key: "nyOpens", label: "NY Opens", dot: "bg-sky-400" });
+          if (cell.indicators.superTrend) mobileIndRows.push({ key: "superTrend", label: "SuperTrend", dot: "bg-emerald-400" });
+          if (cell.indicators.emaRibbon) mobileIndRows.push({ key: "emaRibbon", label: `EMA ${indicatorSettings.emaRibbon.fastLength}/${indicatorSettings.emaRibbon.slowLength}`, dot: "bg-sky-400" });
+          if (cell.indicators.bollinger) mobileIndRows.push({ key: "bollinger", label: `BB (${indicatorSettings.bollinger.length})`, dot: "bg-indigo-400" });
+          if (cell.indicators.orderBlocks) mobileIndRows.push({ key: "orderBlocks", label: "Order Blocks", dot: "bg-tv-accent" });
+          if (cell.indicators.macd) mobileIndRows.push({ key: "macd", label: "MACD", dot: "bg-sky-400" });
+          if (cell.indicators.cvd) mobileIndRows.push({ key: "cvd", label: "CVD", dot: "bg-cyan-400" });
+          if (cell.indicators.rsi) mobileIndRows.push({ key: "rsi", label: `RSI (${indicatorSettings.rsi.length})`, dot: "bg-violet-400" });
+          if (cell.indicators.volumeBubbles) mobileIndRows.push({ key: "volumeBubbles", label: "Volume Bubbles", dot: "bg-teal-400" });
+          if (cell.indicators.vwap) mobileIndRows.push({ key: "vwap", label: "VWAP", dot: "bg-amber-500" });
+          if (cell.indicators.sma200) mobileIndRows.push({ key: "sma200", label: `SMA ${indicatorSettings.sma200.length}`, dot: "bg-zinc-200" });
+          if (cell.indicators.donchian) mobileIndRows.push({ key: "donchian", label: "Donchian", dot: "bg-cyan-400" });
+          if (cell.indicators.autoFvg) mobileIndRows.push({ key: "autoFvg", label: "Auto FVG", dot: "bg-emerald-400" });
+          if (cell.indicators.vrvp) mobileIndRows.push({ key: "vrvp", label: "VRVP", dot: "bg-amber-400" });
+          if (cell.indicators.pivots) mobileIndRows.push({ key: "pivots", label: "Pivots", dot: "bg-rose-400" });
+
+          const enabledCustom = customScripts.filter((s) => s.enabled);
+          const totalActive = mobileIndRows.length + enabledCustom.length;
+          if (totalActive === 0) return null;
+
+          return (
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="pointer-events-auto sm:hidden relative flex flex-col items-start gap-1"
+            >
+              <button
+                type="button"
+                onClick={() => setMobileIndicatorsOpen((v) => !v)}
+                className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-tv-surface/92 backdrop-blur-md border border-tv-border-strong text-[11px] font-medium text-tv-fg shadow-sm active:scale-[0.98] transition"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                <span>
+                  {totalActive} {totalActive === 1 ? "Indicator" : "Indicators"}
+                </span>
+                <ChevronDown
+                  className={`w-3 h-3 text-tv-fg-muted transition-transform ${
+                    mobileIndicatorsOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {mobileIndicatorsOpen && (
+                <div className="tv-popover w-[264px] max-w-[calc(100vw-108px)] rounded-xl p-1.5 z-40 shadow-2xl space-y-1">
+                  {mobileIndRows.map((row) => {
+                    const isHidden = Boolean(cell.hiddenIndicators?.[row.key]);
+                    return (
+                      <div
+                        key={row.key}
+                        className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-tv-elev/70 border border-tv-border/60"
+                      >
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${row.dot}`} />
+                          <span
+                            className={`text-[11.5px] font-medium truncate ${
+                              isHidden ? "text-tv-fg-muted line-through" : "text-tv-fg"
+                            }`}
+                          >
+                            {row.label}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onToggleIndicatorVisibility && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleIndicatorVisibility(row.key)}
+                              aria-label={isHidden ? `Show ${row.label}` : `Hide ${row.label}`}
+                              className="w-7 h-7 rounded-md bg-tv-surface border border-tv-border flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover"
+                            >
+                              {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+                          {onOpenIndicatorSettings && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileIndicatorsOpen(false);
+                                onOpenIndicatorSettings(row.key);
+                              }}
+                              aria-label={`${row.label} Settings`}
+                              className="w-7 h-7 rounded-md bg-tv-surface border border-tv-border flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover"
+                            >
+                              <Settings className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onToggleIndicator(row.key)}
+                            aria-label={`Remove ${row.label}`}
+                            className="w-7 h-7 rounded-md bg-tv-surface border border-tv-border flex items-center justify-center text-tv-fg-muted active:text-tv-down"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {enabledCustom.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-tv-elev/70 border border-[#38bdf8]/35"
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[#38bdf8] shrink-0" />
+                        <span className="text-[11.5px] font-medium text-tv-fg truncate">{s.name}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onToggleCustomScript?.(s.id)}
+                        aria-label={`Remove ${s.name}`}
+                        className="w-7 h-7 rounded-md bg-tv-surface border border-tv-border flex items-center justify-center text-tv-fg-muted active:text-tv-down shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Vela-Style Active Indicator Legend Rows (desktop/tablet) */}
         <div className="pointer-events-auto hidden sm:flex flex-col items-start gap-1">
