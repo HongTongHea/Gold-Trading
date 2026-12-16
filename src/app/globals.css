@@ -184,3 +184,30 @@ body {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Clean institutional top sync shimmer bar & skeleton pulse */
+@keyframes tvProgressSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.tv-progress-sweep {
+  animation: tvProgressSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes tvGhostBreath {
+  0%, 100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+.tv-ghost-breath {
+  animation: tvGhostBreath 1.8s ease-in-out infinite;
+}

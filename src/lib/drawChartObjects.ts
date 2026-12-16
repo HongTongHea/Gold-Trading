@@ -148,32 +148,43 @@ const TEXT_TOOLS = new Set([
   "journal_note",
 ]);
 
-/** Returns anchor handle index (0 or 1) if mouse is over a draggable control point */
+/** Returns anchor handle index (0, 1, or 2) if pointer/touch is over a draggable control point */
 export function hitTestDrawingHandle(
   d: DrawingObject,
   mx: number,
   my: number,
-  h: Pick<DrawHelpers, "indexToX" | "priceToY">
+  h: Pick<DrawHelpers, "indexToX" | "priceToY">,
+  extraTol = 0
 ): number {
   if (!d.visible || d.locked || d.tool === "brush" || d.tool === "highlighter") return -1;
-  const threshold = 9;
-  for (let i = 0; i < Math.min(d.points.length, 2); i++) {
-    const px = h.indexToX(d.points[i].index);
+  const threshold = 9 + extraTol;
+  const maxHandles = d.tool === "long_short" ? 3 : 2;
+  for (let i = 0; i < Math.min(d.points.length, maxHandles); i++) {
+    let px = h.indexToX(d.points[i].index);
     const py = h.priceToY(d.points[i].price);
+    if (d.tool === "long_short" && i === 1 && d.points[0]) {
+      px = Math.max(px, h.indexToX(d.points[0].index) + 116);
+    }
+    if (d.tool === "long_short" && i === 2 && d.points[0] && d.points[1]) {
+      const left = h.indexToX(d.points[0].index);
+      const right = Math.max(h.indexToX(d.points[1].index), left + 116);
+      px = right;
+    }
     if (Math.hypot(mx - px, my - py) <= threshold) return i;
   }
   return -1;
 }
 
-/** Accurate hit-test for clicking/selecting ANY of the 46 drawing tools */
+/** Accurate hit-test for clicking/tapping/selecting ANY of the 46 drawing tools */
 export function hitTestDrawing(
   d: DrawingObject,
   mx: number,
   my: number,
-  h: Pick<DrawHelpers, "plotW" | "mainH" | "candles" | "indexToX" | "priceToY">
+  h: Pick<DrawHelpers, "plotW" | "mainH" | "candles" | "indexToX" | "priceToY">,
+  extraTol = 0
 ): boolean {
   if (!d.visible || !d.points.length) return false;
-  const tol = Math.max(8, (d.lineWidth ?? 2) + 6);
+  const tol = Math.max(8, (d.lineWidth ?? 2) + 6) + extraTol;
 
   const p0 = d.points[0];
   const p1 = d.points[1];
@@ -262,11 +273,27 @@ export function hitTestDrawing(
 
   // 1-point text / marker tools
   if (!p1) {
-    return mx >= x1 - 16 && mx <= x1 + 120 && my >= y1 - 38 && my <= y1 + 20;
+    return mx >= x1 - 16 - extraTol && mx <= x1 + 120 + extraTol && my >= y1 - 38 - extraTol && my <= y1 + 20 + extraTol;
+  }
+
+  // Long/Short Position 3-point bounding box (covers full Target + Stop zones)
+  if (d.tool === "long_short" && p1) {
+    const left = x1;
+    const right = Math.max(x2, x1 + 116);
+    const entry = p0.price;
+    const target = p1.price;
+    const isLong = target >= entry;
+    const rewardDist = Math.max(Math.abs(target - entry), entry * 0.0005);
+    const slPrice =
+      d.points[2]?.price ?? (isLong ? entry - rewardDist * 0.76 : entry + rewardDist * 0.76);
+    const ySl = h.priceToY(slPrice);
+    const top = Math.min(y1, y2, ySl) - 14 - extraTol;
+    const bot = Math.max(y1, y2, ySl) + 14 + extraTol;
+    return mx >= left - 10 - extraTol && mx <= right + 10 + extraTol && my >= top && my <= bot;
   }
 
   // 2-point area / channel / fib / pitchfork / box / position / volume profile tools
-  const pad = 18;
+  const pad = 18 + extraTol;
   const left = Math.min(x1, x2) - pad;
   const right = Math.max(x1, x2, Math.min(x1, x2) + 80) + pad;
   const top = Math.min(y1, y2) - pad - 24;
@@ -845,42 +872,163 @@ export function renderDrawing(
     }
 
     // =========================================================================
-    // MEASUREMENTS (2)
+    // MEASUREMENTS (2) — Exact Vela Style (Long/Short 3-Handle Box & Date/Price Range)
     // =========================================================================
     case "long_short": {
       if (!p1) break;
       const left = x1;
-      const right = Math.max(x2, x1 + 72);
+      const right = Math.max(x2, x1 + 116);
+      const boxW = right - left;
+      const midX = left + boxW / 2;
+
       const entry = p0.price;
-      const target = p1.price;
-      const isLong = target >= entry;
-      const minDelta = Math.max(market.volatility * 0.5, entry * 0.0008);
-      const tp = isLong ? Math.max(entry + minDelta, target) : Math.min(entry - minDelta, target);
+      const rawTarget = p1.price;
+      const isLong = rawTarget >= entry;
+      const minDelta = Math.max(market.volatility * 0.35, entry * 0.0006);
+      const tp = isLong ? Math.max(entry + minDelta, rawTarget) : Math.min(entry - minDelta, rawTarget);
       const rewardDist = Math.abs(tp - entry);
-      const sl = isLong ? entry - rewardDist * 0.45 : entry + rewardDist * 0.45;
-      const rr = rewardDist / Math.max(Math.abs(entry - sl), 0.0001);
-      const tpPct = (rewardDist / Math.max(entry, 0.0001)) * 100;
+
+      // Independent Stop Loss from points[2] (or default ~1.31 R:R matching Vela)
+      const p2 = d.points[2];
+      const rawSl = p2
+        ? p2.price
+        : isLong
+          ? entry - rewardDist * 0.763
+          : entry + rewardDist * 0.763;
+      const sl = isLong
+        ? Math.min(entry - minDelta * 0.35, rawSl)
+        : Math.max(entry + minDelta * 0.35, rawSl);
+
+      const riskDist = Math.max(Math.abs(entry - sl), 1e-6);
+      const rr = rewardDist / riskDist;
+      const tpPct = (rewardDist / Math.max(entry, 1e-6)) * 100;
+      const slPct = (riskDist / Math.max(entry, 1e-6)) * 100;
+      const riskAmount = 100;
+      const posSize = riskAmount / riskDist;
+      const posSizeText =
+        posSize >= 100
+          ? posSize.toFixed(2)
+          : posSize >= 1
+            ? posSize.toFixed(4)
+            : posSize.toFixed(5);
 
       const yEntry = priceToY(entry);
       const yTp = priceToY(tp);
       const ySl = priceToY(sl);
 
-      ctx.fillStyle = "rgba(8, 153, 129, 0.16)";
-      ctx.fillRect(left, Math.min(yEntry, yTp), right - left, Math.abs(yTp - yEntry));
-      ctx.strokeStyle = palette.up;
-      ctx.lineWidth = Math.max(1, lw * 0.65);
-      ctx.strokeRect(left, Math.min(yEntry, yTp), right - left, Math.abs(yTp - yEntry));
+      const tpTop = Math.min(yEntry, yTp);
+      const tpH = Math.abs(yTp - yEntry);
+      const slTop = Math.min(yEntry, ySl);
+      const slH = Math.abs(ySl - yEntry);
 
-      ctx.fillStyle = "rgba(242, 54, 69, 0.16)";
-      ctx.fillRect(left, Math.min(yEntry, ySl), right - left, Math.abs(ySl - yEntry));
-      ctx.strokeStyle = palette.down;
-      ctx.strokeRect(left, Math.min(yEntry, ySl), right - left, Math.abs(ySl - yEntry));
+      // 1. Target Zone (emerald translucent fill + crisp green outer border)
+      ctx.fillStyle = "rgba(16, 185, 129, 0.14)";
+      ctx.fillRect(left, tpTop, boxW, tpH);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(left + 0.5, tpTop);
+      ctx.lineTo(left + 0.5, tpTop + tpH);
+      ctx.moveTo(right - 0.5, tpTop);
+      ctx.lineTo(right - 0.5, tpTop + tpH);
+      ctx.stroke();
 
-      const badge = `${isLong ? "LONG" : "SHORT"}  R:R ${rr.toFixed(2)}  (+${tpPct.toFixed(2)}%)`;
-      drawPill(ctx, left + 6, yEntry, badge, palette.axisTagBg, palette.axisTagText, "left");
+      ctx.strokeStyle = "#22c55e";
+      ctx.lineWidth = Math.max(1.4, lw * 0.8);
+      ctx.beginPath();
+      ctx.moveTo(left, Math.round(yTp) + 0.5);
+      ctx.lineTo(right, Math.round(yTp) + 0.5);
+      ctx.stroke();
+
+      // 2. Stop Zone (crimson translucent fill + crisp red outer border)
+      ctx.fillStyle = "rgba(239, 68, 68, 0.14)";
+      ctx.fillRect(left, slTop, boxW, slH);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.07)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(left + 0.5, slTop);
+      ctx.lineTo(left + 0.5, slTop + slH);
+      ctx.moveTo(right - 0.5, slTop);
+      ctx.lineTo(right - 0.5, slTop + slH);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = Math.max(1.4, lw * 0.8);
+      ctx.beginPath();
+      ctx.moveTo(left, Math.round(ySl) + 0.5);
+      ctx.lineTo(right, Math.round(ySl) + 0.5);
+      ctx.stroke();
+
+      // 3. Electric-Blue Horizontal Entry Line
+      ctx.strokeStyle = "#4b93f5";
+      ctx.lineWidth = Math.max(1.5, lw * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(left, Math.round(yEntry) + 0.5);
+      ctx.lineTo(right, Math.round(yEntry) + 0.5);
+      ctx.stroke();
+
+      // 4. Target +% Pill Badge (centered near outer Target border)
+      if (tpH >= 24) {
+        const targetBadgeY = isLong ? yTp + 14 : yTp - 14;
+        drawPill(
+          ctx,
+          midX,
+          targetBadgeY,
+          `Target +${tpPct.toFixed(2)}%`,
+          "rgba(20, 108, 72, 0.88)",
+          "#e6fff4",
+          "center"
+        );
+      }
+
+      // 5. Stop -% Pill Badge (centered near outer Stop border)
+      if (slH >= 24) {
+        const stopBadgeY = isLong ? ySl - 14 : ySl + 14;
+        drawPill(
+          ctx,
+          midX,
+          stopBadgeY,
+          `Stop -${slPct.toFixed(2)}%`,
+          "rgba(136, 34, 42, 0.88)",
+          "#ffe8ea",
+          "center"
+        );
+      }
+
+      // 6. Centered Frosted Stats Card Straddling Entry Line ("LONG · R:R 1.31" / "Loss 100 · Size 6.8501")
+      const line1 = `${isLong ? "LONG" : "SHORT"}  ·  R:R ${rr.toFixed(2)}`;
+      const line2 = `Loss ${riskAmount}  ·  Size ${posSizeText}`;
+      ctx.font = "600 10.5px Inter, system-ui, sans-serif";
+      const w1 = ctx.measureText(line1).width;
+      ctx.font = "500 10px JetBrains Mono, monospace";
+      const w2 = ctx.measureText(line2).width;
+      const cardW = Math.max(w1, w2) + 20;
+      const cardH = 34;
+      const cardX = midX - cardW / 2;
+      const cardY = yEntry - cardH / 2;
+
+      ctx.fillStyle = "rgba(28, 30, 37, 0.90)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(cardX, cardY, cardW, cardH, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#e4e6ed";
+      ctx.font = "600 10.5px Inter, system-ui, sans-serif";
+      ctx.fillText(line1, midX, yEntry - 6.5);
+      ctx.fillStyle = "#a1a5b2";
+      ctx.font = "500 10px JetBrains Mono, monospace";
+      ctx.fillText(line2, midX, yEntry + 7.5);
+
+      // 7. Three Independent Draggable Anchor Handles (Entry, Target, Stop Loss)
       if (isSelected) {
-        drawAnchor(ctx, x1, y1, palette.up, palette.bg, true);
-        drawAnchor(ctx, x2, y2, palette.up, palette.bg, true);
+        drawAnchor(ctx, left, yEntry, "#4b93f5", palette.bg, true);
+        drawAnchor(ctx, right, yTp, "#22c55e", palette.bg, true);
+        drawAnchor(ctx, right, ySl, "#ef4444", palette.bg, true);
       }
       break;
     }
@@ -892,19 +1040,72 @@ export function renderDrawing(
       const bars = Math.abs(p1.index - p0.index);
       const pos = delta >= 0;
 
-      ctx.fillStyle = pos ? "rgba(8, 153, 129, 0.14)" : "rgba(242, 54, 69, 0.14)";
-      ctx.strokeStyle = pos ? palette.up : palette.down;
+      // Exact Vela tick count & elapsed time duration
+      const tickDecimals = Math.max(2, market.decimals);
+      const tickStep = Math.pow(10, -tickDecimals);
+      const ticks = Math.round(delta / tickStep);
+      const i0 = Math.max(0, Math.min(candles.length - 1, Math.round(p0.index)));
+      const i1 = Math.max(0, Math.min(candles.length - 1, Math.round(p1.index)));
+      const rawSec =
+        candles[i0] && candles[i1] ? Math.abs(candles[i1].time - candles[i0].time) : bars * 900;
+      const totalMins = Math.max(0, Math.round(rawSec / 60));
+      const days = Math.floor(totalMins / 1440);
+      const hrs = Math.floor((totalMins % 1440) / 60);
+      const mins = totalMins % 60;
+      const durText =
+        days > 0
+          ? `${days}d ${hrs}h`
+          : hrs > 0
+            ? `${hrs}h ${mins}m`
+            : `${mins}m`;
+
+      const left = Math.min(x1, x2);
+      const top = Math.min(y1, y2);
+      const width = Math.abs(x2 - x1);
+      const height = Math.abs(y2 - y1);
+      const cx = left + width / 2;
+      const cy = top + height / 2;
+
+      ctx.fillStyle = pos ? "rgba(16, 185, 129, 0.13)" : "rgba(220, 68, 72, 0.13)";
+      ctx.strokeStyle = pos ? "#10b981" : "#c9464a";
       ctx.lineWidth = Math.max(1.2, lw * 0.7);
       ctx.setLineDash(dash);
-      ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-      ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+      ctx.fillRect(left, top, width, height);
+      ctx.strokeRect(left, top, width, height);
       ctx.setLineDash([]);
 
-      const txt = `${delta >= 0 ? "+" : ""}${formatPrice(delta, market.decimals)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%) · ${bars} bars`;
-      drawPill(ctx, (x1 + x2) / 2, Math.min(y1, y2) - 14, txt, pos ? palette.up : palette.down, "#ffffff", "center");
+      // Clean Vela centered 2-line measurement readout ("-28.316 · -0.77%" / "-28,316 ticks · 25 bars · 6h 11m")
+      const sign = delta >= 0 ? "+" : "";
+      const line1 = `${sign}${formatPrice(delta, market.decimals)} · ${sign}${pct.toFixed(2)}%`;
+      const line2 = `${ticks >= 0 ? "+" : ""}${ticks.toLocaleString("en-US")} ticks · ${bars} ${bars === 1 ? "bar" : "bars"} · ${durText}`;
+
+      ctx.font = "600 11.5px JetBrains Mono, monospace";
+      const w1 = ctx.measureText(line1).width;
+      ctx.font = "500 10.5px Inter, system-ui, sans-serif";
+      const w2 = ctx.measureText(line2).width;
+      const textBoxW = Math.max(w1, w2) + 16;
+      const textBoxH = 34;
+
+      // Subtle translucent dark backing if box is narrower than text so labels stay razor-sharp
+      if (width < textBoxW + 8 || height < textBoxH + 8) {
+        ctx.fillStyle = "rgba(18, 19, 24, 0.84)";
+        ctx.beginPath();
+        ctx.roundRect(cx - textBoxW / 2, cy - textBoxH / 2, textBoxW, textBoxH, 5);
+        ctx.fill();
+      }
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#d8dce6";
+      ctx.font = "600 11.5px JetBrains Mono, monospace";
+      ctx.fillText(line1, cx, cy - 7);
+      ctx.fillStyle = "#959aa8";
+      ctx.font = "500 10.5px Inter, system-ui, sans-serif";
+      ctx.fillText(line2, cx, cy + 8);
+
       if (isSelected) {
-        drawAnchor(ctx, x1, y1, d.color, palette.bg, true);
-        drawAnchor(ctx, x2, y2, d.color, palette.bg, true);
+        drawAnchor(ctx, x1, y1, pos ? "#10b981" : "#ef4444", palette.bg, true);
+        drawAnchor(ctx, x2, y2, pos ? "#10b981" : "#ef4444", palette.bg, true);
       }
       break;
     }

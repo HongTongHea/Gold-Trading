@@ -3,6 +3,7 @@ import { DrawingTool } from "@/types/trading";
 export interface DrawingToolDef {
   id: Exclude<DrawingTool, "cursor">;
   label: string;
+  description?: string;
   section: string;
   groupId: DrawingToolGroupId;
   shortcutKeys?: string[];
@@ -182,8 +183,72 @@ export const DRAWING_TOOL_GROUPS: DrawingToolGroup[] = [
   },
 ];
 
+export const DRAWING_TOOL_DESCRIPTIONS: Record<Exclude<DrawingTool, "cursor">, string> = {
+  trendline: "Connect two swing points to highlight trend direction and breakouts.",
+  hline: "Mark a key horizontal support, resistance, or alert price level.",
+  ray: "Project a directional trend line forward from an anchor point.",
+  extended_line: "Draw a trend line extending infinitely across both sides of the chart.",
+  vline: "Mark a specific timestamp, session open, or news catalyst.",
+  hray: "Extend a horizontal price level forward from an exact candle.",
+  cross_line: "Pin intersecting horizontal price and vertical time reference lines.",
+  info_line: "Measure price change, angle, bars, and distance along a trend line.",
+  trend_angle: "Track trend slope angle in degrees between two swing points.",
+  parallel_channel: "Frame trending price action inside two parallel trend boundaries.",
+  disjoint_channel: "Draw expanding or contracting channel boundaries around price swings.",
+  flat_channel: "Outline a horizontal top or bottom consolidation with a sloped edge.",
+  linear_regression: "Plot a best-fit trend midline with upper and lower deviation bands.",
+  pitchfork: "Project median and parallel support/resistance reaction lines.",
+  schiff_pitchfork: "Modified pitchfork anchored at the midpoint for steeper trends.",
+  mod_schiff_pitchfork: "Shifted median pitchfork tailored for sharp momentum legs.",
+  inside_pitchfork: "Inner-channel pitchfork highlighting tight trend structure.",
+  fib: "Plot key Fibonacci retracement levels (0.236 to 0.786) across a swing.",
+  fib_extension: "Project trend continuation targets beyond the prior swing.",
+  trend_fib_ext: "Project Fibonacci targets using a three-point impulse structure.",
+  fib_fan: "Draw angled Fibonacci support and resistance speed lines.",
+  fib_time_zones: "Mark vertical Fibonacci time intervals to anticipate turn dates.",
+  fib_channel: "Overlay parallel Fibonacci ratio bands along a price channel.",
+  fib_speed_fan: "Combine Fibonacci price and time ratios into a reaction fan.",
+  trend_fib_time: "Project Fibonacci time cycles relative to a measured swing.",
+  fib_circles: "Concentric Fibonacci rings mapping radial price-time confluence.",
+  fib_speed_arcs: "Curved Fibonacci arcs indicating dynamic support and resistance.",
+  fib_wedge: "Angular Fibonacci wedge radiating from a major swing origin.",
+  fib_spiral: "Golden-ratio logarithmic spiral radiating from a pivotal turn.",
+  fvg: "Highlight institutional Fair Value Gap imbalances left by rapid moves.",
+  order_block: "Mark institutional supply or demand Order Block zones.",
+  liquidity: "Identify resting buy-side or sell-side liquidity sweep levels.",
+  long_short: "Map an entry, stop, and target to compare risk and reward.",
+  measure: "Measure price change, percentage, ticks, bars, and elapsed duration.",
+  magnifier: "Drag over a region on the chart to zoom directly into it.",
+  anchored_vwap: "Plot volume-weighted average price anchored to any chosen bar.",
+  fixed_range_vp: "Analyze volume distribution across a custom bar range.",
+  brush: "Sketch freehand notes, paths, and wave projections on the chart.",
+  highlighter: "Emphasize chart regions with a translucent marker stroke.",
+  rect: "Shade rectangular supply, demand, or consolidation ranges.",
+  circle: "Circle pivotal highs, lows, or liquidity sweeps.",
+  triangle: "Outline triangle consolidations and breakout patterns.",
+  arrow_marker: "Point directly to entries, sweeps, or structural breaks.",
+  text: "Place a clean text annotation anywhere on the chart.",
+  callout: "Attach a pointer callout box to a specific price and candle.",
+  note: "Drop a compact note marker on the chart.",
+  price_note: "Pin a callout displaying an exact price level.",
+  comment: "Add a brief chart commentary bubble.",
+  price_label: "Stamp a directional price tag pointing at a key level.",
+  signpost: "Mark a session milestone or macro event on a candle.",
+  journal_trade: "Log a trade setup marker with entry price directly on the chart.",
+  journal_note: "Attach a structured journal note to your chart review.",
+  flag: "Flag an important candle or inflection point.",
+  arrow_up: "Mark a bullish signal or entry candle.",
+  arrow_down: "Mark a bearish signal or exit candle.",
+  star_marker: "Star a high-priority price level or reaction.",
+};
+
 export const ALL_DRAWING_TOOLS: DrawingToolDef[] = DRAWING_TOOL_GROUPS.flatMap((g) =>
-  g.sections.flatMap((s) => s.tools)
+  g.sections.flatMap((s) =>
+    s.tools.map((t) => ({
+      ...t,
+      description: t.description ?? DRAWING_TOOL_DESCRIPTIONS[t.id],
+    }))
+  )
 );
 
 export const DRAWING_TOOL_MAP: Record<string, DrawingToolDef> = Object.fromEntries(

@@ -133,7 +133,243 @@ export interface IndicatorConfig {
   orderBlocks: boolean;
   volume: boolean;
   rsi: boolean;
+  // Vela Toolkits, New Releases, Order Flow & Institutional Overlays
+  priceActionConcepts?: boolean;
+  oscillatorMatrix?: boolean;
+  msFibQuarters?: boolean;
+  nyOpens?: boolean;
+  chochSweep?: boolean;
+  superTrend?: boolean;
+  macd?: boolean;
+  cvd?: boolean;
+  volumeBubbles?: boolean;
+  vwap?: boolean;
+  sma200?: boolean;
+  donchian?: boolean;
+  autoFvg?: boolean;
+  vrvp?: boolean;
+  pivots?: boolean;
 }
+
+export interface IndicatorSettings {
+  chochSweep: {
+    swingLength: number;
+    showBos: boolean;
+    showChoch: boolean;
+    setupExpiryBars: number;
+    showPendingLevels: boolean;
+    exitMode: "ATR Stop + ATR Target" | "Swing Stop + 2R Target" | "Fixed R:R (1:2.5)";
+    atrLength: number;
+    stopAtrMult: number;
+    targetAtrMult: number;
+    sweepStopBufferAtr: number;
+  };
+  smartSignals: {
+    presetFilter: "None" | "Trend Filter" | "Squeeze Filter";
+    signalMode: "Confirmation + Exits" | "Confirmation Only" | "Contrarian + Exits";
+    sensitivity: number;
+    smartTrailStrength: number;
+    showSmartTrail: boolean;
+    showReversalZones: boolean;
+    showNeoCloud: boolean;
+    showCandleColoring: boolean;
+    showBadges: boolean;
+    showExitMarkers: boolean;
+    autopilotSensitivity: "Off" | "Short-Term" | "Mid-Term" | "Long-Term";
+    showDashboard: boolean;
+  };
+  priceActionConcepts: {
+    internalStructure: "All" | "BOS Only" | "CHoCH Only" | "None";
+    swingStructure: "All" | "None";
+    showSwingHL: boolean;
+    obShowLast: number;
+    showObMetrics: boolean;
+    showBreakers: boolean;
+    showFvg: boolean;
+    showEqhl: boolean;
+    showPremiumDiscount: boolean;
+  };
+  oscillatorMatrix: {
+    showMoneyFlow: boolean;
+    moneyFlowLength: number;
+    moneyFlowSmooth: number;
+    showHyperWave: boolean;
+    hyperWaveLength: number;
+    signalLength: number;
+    divergenceSensitivity: number;
+    showDivergences: boolean;
+    reversalFactor: number;
+    showReversals: boolean;
+    showConfluence: boolean;
+  };
+  superTrend: {
+    atrLength: number;
+    multiplier: number;
+  };
+  macd: {
+    fastLength: number;
+    slowLength: number;
+    signalLength: number;
+  };
+  cvd: {
+    anchor: "Session" | "Day" | "Week" | "Month";
+    style: "Candles" | "Histogram" | "Line";
+  };
+  volumeBubbles: {
+    thresholdMult: number;
+    maxRadius: number;
+  };
+  msFibQuarters: {
+    lookbackBars: number;
+    showBos: boolean;
+    showChoch: boolean;
+    showQuarterLevels: boolean;
+  };
+  nyOpens: {
+    showNyOpen: boolean;
+    showMidnightUtc: boolean;
+    showSessionTint: boolean;
+  };
+  emaRibbon: {
+    fastLength: number;
+    slowLength: number;
+    showCloudFill: boolean;
+  };
+  bollinger: {
+    length: number;
+    mult: number;
+  };
+  donchian: {
+    length: number;
+  };
+  sma200: {
+    length: number;
+  };
+  rsi: {
+    length: number;
+  };
+  vrvp: {
+    bins: number;
+    showPoc: boolean;
+  };
+  properties: {
+    maxBarsBack: number;
+    maxLinesCount: number;
+    maxLabelsCount: number;
+    maxBoxesCount: number;
+    calcBarsCount: number;
+  };
+}
+
+export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
+  chochSweep: {
+    swingLength: 5,
+    showBos: true,
+    showChoch: true,
+    setupExpiryBars: 100,
+    showPendingLevels: true,
+    exitMode: "ATR Stop + ATR Target",
+    atrLength: 14,
+    stopAtrMult: 1.5,
+    targetAtrMult: 3,
+    sweepStopBufferAtr: 0,
+  },
+  smartSignals: {
+    presetFilter: "None",
+    signalMode: "Confirmation + Exits",
+    sensitivity: 12,
+    smartTrailStrength: 3,
+    showSmartTrail: true,
+    showReversalZones: false,
+    showNeoCloud: false,
+    showCandleColoring: true,
+    showBadges: true,
+    showExitMarkers: true,
+    autopilotSensitivity: "Off",
+    showDashboard: true,
+  },
+  priceActionConcepts: {
+    internalStructure: "All",
+    swingStructure: "All",
+    showSwingHL: true,
+    obShowLast: 5,
+    showObMetrics: true,
+    showBreakers: true,
+    showFvg: true,
+    showEqhl: true,
+    showPremiumDiscount: true,
+  },
+  oscillatorMatrix: {
+    showMoneyFlow: true,
+    moneyFlowLength: 35,
+    moneyFlowSmooth: 6,
+    showHyperWave: true,
+    hyperWaveLength: 7,
+    signalLength: 3,
+    divergenceSensitivity: 20,
+    showDivergences: true,
+    reversalFactor: 5,
+    showReversals: true,
+    showConfluence: true,
+  },
+  superTrend: {
+    atrLength: 10,
+    multiplier: 3,
+  },
+  macd: {
+    fastLength: 12,
+    slowLength: 26,
+    signalLength: 9,
+  },
+  cvd: {
+    anchor: "Month",
+    style: "Histogram",
+  },
+  volumeBubbles: {
+    thresholdMult: 1.4,
+    maxRadius: 20,
+  },
+  msFibQuarters: {
+    lookbackBars: 80,
+    showBos: true,
+    showChoch: true,
+    showQuarterLevels: true,
+  },
+  nyOpens: {
+    showNyOpen: true,
+    showMidnightUtc: true,
+    showSessionTint: true,
+  },
+  emaRibbon: {
+    fastLength: 20,
+    slowLength: 50,
+    showCloudFill: true,
+  },
+  bollinger: {
+    length: 20,
+    mult: 2,
+  },
+  donchian: {
+    length: 20,
+  },
+  sma200: {
+    length: 200,
+  },
+  rsi: {
+    length: 14,
+  },
+  vrvp: {
+    bins: 24,
+    showPoc: true,
+  },
+  properties: {
+    maxBarsBack: 0,
+    maxLinesCount: 500,
+    maxLabelsCount: 50,
+    maxBoxesCount: 50,
+    calcBarsCount: 25000,
+  },
+};
 
 export interface DrawingPoint {
   index: number; // bar index
@@ -155,12 +391,23 @@ export interface DrawingObject {
   visible: boolean;
 }
 
+export interface CustomPineScript {
+  id: string;
+  name: string;
+  version: number;
+  overlay: boolean;
+  code: string;
+  enabled: boolean;
+  createdAt: number;
+}
+
 export interface ChartCellState {
   id: string;
   symbol: string;
   timeframe: Timeframe;
   chartStyle: ChartStyle;
   indicators: IndicatorConfig;
+  hiddenIndicators?: Partial<Record<keyof IndicatorConfig, boolean>>;
   drawings: DrawingObject[];
 }
 

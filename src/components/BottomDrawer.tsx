@@ -2,11 +2,14 @@
 
 import React, { useEffect, useState } from "react";
 import { PriceScaleMode, Timeframe } from "@/types/trading";
+import { RefreshCw } from "lucide-react";
 
 interface BottomDrawerProps {
   activeRange: string;
   priceScaleMode: PriceScaleMode;
   feedSourceLabel: string;
+  isRefreshing?: boolean;
+  onRefreshData?: () => void;
   onSelectRange: (preset: { id: string; timeframe: Timeframe; bars: number }) => void;
   onChangePriceScale: (mode: PriceScaleMode) => void;
   onAutoFit: () => void;
@@ -26,6 +29,8 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
   activeRange,
   priceScaleMode,
   feedSourceLabel,
+  isRefreshing = false,
+  onRefreshData,
   onSelectRange,
   onChangePriceScale,
   onAutoFit,
@@ -106,6 +111,29 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
           >
             auto
           </button>
+
+          {onRefreshData && (
+            <>
+              <div className="h-3.5 w-[1px] bg-tv-border mx-1" />
+              <button
+                type="button"
+                onClick={onRefreshData}
+                disabled={isRefreshing}
+                title="Refresh live chart & market data"
+                aria-label="Refresh live data"
+                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] font-medium transition ${
+                  isRefreshing
+                    ? "bg-tv-up/12 text-tv-up"
+                    : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${isRefreshing ? "animate-spin text-tv-up" : ""}`}
+                />
+                <span className="hidden md:inline">{isRefreshing ? "Syncing" : "Refresh"}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </footer>

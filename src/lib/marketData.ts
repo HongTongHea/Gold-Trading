@@ -919,3 +919,1114 @@ export function runQuickBacktest(candles: Candle[], symbol: string): BacktestSum
     equityCurve,
   };
 }
+
+export interface SmartTrailPoint {
+  outer: number;
+  inner: number;
+  direction: "bull" | "bear";
+  candleRegime: "bull" | "bear" | "neutral";
+}
+
+export interface ExitCrossMarker {
+  index: number;
+  price: number;
+  side: "top" | "bottom";
+}
+
+export interface TrendDashboardMetrics {
+  optimalSensitivity: number;
+  regime: "Bullish" | "Bearish" | "Ranging";
+  strengthPct: number;
+  smartTrailPrice: number | null;
+  smartTrailDir: "bull" | "bear";
+}
+
+/**
+ * Computes Vela-style ATR Smart Trail cloud, Confirmation Simple candle coloring
+ * (emerald bullish / crimson bearish / violet-purple neutral transitions),
+ * and swing exhaustion exit micro-markers (`×`).
+ */
+export function computeSmartTrail(
+  candles: Candle[],
+  sensitivity = 10
+): { points: SmartTrailPoint[]; exitMarkers: ExitCrossMarker[] } {
+  const n = candles.length;
+  if (n < 15) return { points: [], exitMarkers: [] };
+
+  const ema12 = computeEMA(candles, 12);
+  const ema26 = computeEMA(candles, 26);
+
+  // 14-period Wilder ATR
+  const atr: number[] = new Array(n).fill(0);
+  let trSum = 0;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    const prevClose = i > 0 ? candles[i - 1].close : c.open;
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
+    if (i < 14) {
+      trSum += tr;
+      atr[i] = trSum / (i + 1);
+    } else {
+      atr[i] = (atr[i - 1] * 13 + tr) / 14;
+    }
+  }
+
+  const mult = 1.5 + (Math.max(4, Math.min(20, sensitivity)) / 10) * 1.15;
+  const bandThickness = 0.85;
+
+  const finalUpper: number[] = new Array(n).fill(0);
+  const finalLower: number[] = new Array(n).fill(0);
+  const dir: ("bull" | "bear")[] = new Array(n).fill("bull");
+
+  for (let i = 0; i < n; i++) {
+    const hl2 = (candles[i].high + candles[i].low) / 2;
+    const basicUpper = hl2 + mult * atr[i];
+    const basicLower = hl2 - mult * atr[i];
+
+    if (i === 0) {
+      finalUpper[i] = basicUpper;
+      finalLower[i] = basicLower;
+      dir[i] = candles[i].close >= candles[i].open ? "bull" : "bear";
+    } else {
+      finalUpper[i] =
+        basicUpper < finalUpper[i - 1] || candles[i - 1].close > finalUpper[i - 1]
+          ? basicUpper
+          : finalUpper[i - 1];
+      finalLower[i] =
+        basicLower > finalLower[i - 1] || candles[i - 1].close < finalLower[i - 1]
+          ? basicLower
+          : finalLower[i - 1];
+
+      if (dir[i - 1] === "bull") {
+        dir[i] = candles[i].close < finalLower[i] ? "bear" : "bull";
+      } else {
+        dir[i] = candles[i].close > finalUpper[i] ? "bull" : "bear";
+      }
+    }
+  }
+
+  const points: SmartTrailPoint[] = new Array(n);
+  const exitMarkers: ExitCrossMarker[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const d = dir[i];
+    const a = Math.max(atr[i], candles[i].close * 0.0002);
+    const outer = d === "bull" ? finalLower[i] : finalUpper[i];
+    const inner = d === "bull" ? outer + a * bandThickness : outer - a * bandThickness;
+
+    const eFast = ema12[i] ?? candles[i].close;
+    const eSlow = ema26[i] ?? candles[i].close;
+    const c = candles[i];
+
+    // Vela "Confirmation Simple" candle coloring:
+    // violet-purple when momentum disagrees with Smart Trail or during tight transition
+    let candleRegime: "bull" | "bear" | "neutral";
+    const alignedBull = d === "bull" && eFast >= eSlow && c.close >= eFast - a * 0.25;
+    const alignedBear = d === "bear" && eFast <= eSlow && c.close <= eFast + a * 0.25;
+
+    if (alignedBull) {
+      candleRegime = "bull";
+    } else if (alignedBear) {
+      candleRegime = "bear";
+    } else if (Math.abs(c.close - eFast) < a * 0.65 || (d === "bull" && c.close < c.open && c.close < eFast) || (d === "bear" && c.close > c.open && c.close > eFast)) {
+      candleRegime = "neutral";
+    } else {
+      candleRegime = d;
+    }
+
+    points[i] = { outer, inner, direction: d, candleRegime };
+
+    // Subtle swing exhaustion `×` exit markers (spaced cleanly so chart never gets cluttered)
+    if (i >= 18 && i < n - 3) {
+      const lastExit = exitMarkers[exitMarkers.length - 1];
+      if (!lastExit || i - lastExit.index >= 14) {
+        const distFromEma = (c.close - eSlow) / Math.max(a, 1e-6);
+        const isLocalPeak =
+          c.high >= candles[i - 1].high &&
+          c.high >= candles[i - 2].high &&
+          c.high >= candles[i + 1].high &&
+          c.high >= candles[i + 2].high;
+        const isLocalTrough =
+          c.low <= candles[i - 1].low &&
+          c.low <= candles[i - 2].low &&
+          c.low <= candles[i + 1].low &&
+          c.low <= candles[i + 2].low;
+
+        if (isLocalPeak && distFromEma > 1.75) {
+          exitMarkers.push({ index: i, price: c.high, side: "top" });
+        } else if (isLocalTrough && distFromEma < -1.75) {
+          exitMarkers.push({ index: i, price: c.low, side: "bottom" });
+        }
+      }
+    }
+  }
+
+  return { points, exitMarkers };
+}
+
+/**
+ * Computes Vela-style bottom-right Dashboard metrics (Optimal Sensitivity & Trend Strength %).
+ */
+export function computeTrendDashboard(
+  candles: Candle[],
+  trailPoints: SmartTrailPoint[],
+  sensitivity = 10
+): TrendDashboardMetrics {
+  const n = candles.length;
+  if (n < 20 || trailPoints.length === 0) {
+    return {
+      optimalSensitivity: sensitivity,
+      regime: "Ranging",
+      strengthPct: 0,
+      smartTrailPrice: null,
+      smartTrailDir: "bull",
+    };
+  }
+
+  // Kaufman Efficiency Ratio (ER) over the last 20 candles -> genuine trend strength %
+  const lookback = Math.min(20, n - 1);
+  const netMove = candles[n - 1].close - candles[n - 1 - lookback].close;
+  let pathLen = 0;
+  for (let i = n - lookback; i < n; i++) {
+    pathLen += Math.abs(candles[i].close - candles[i - 1].close);
+  }
+  const er = pathLen > 0 ? Math.min(1, Math.abs(netMove) / pathLen) : 0;
+  const strengthPct = roundTo(er * 100, 2);
+
+  const lastTrail = trailPoints[trailPoints.length - 1];
+  let regime: "Bullish" | "Bearish" | "Ranging";
+  if (strengthPct < 24) {
+    regime = "Ranging";
+  } else {
+    regime = netMove >= 0 ? "Bullish" : "Bearish";
+  }
+
+  return {
+    optimalSensitivity: sensitivity,
+    regime,
+    strengthPct,
+    smartTrailPrice: lastTrail.outer,
+    smartTrailDir: lastTrail.direction,
+  };
+}
+
+export interface StructureEvent {
+  type: "BOS" | "CHoCH";
+  dir: "bull" | "bear";
+  startIdx: number;
+  endIdx: number;
+  price: number;
+}
+
+export interface MSFibQuartersResult {
+  swingHigh: number;
+  swingLow: number;
+  startIdx: number;
+  levels: { ratio: number; label: string; price: number }[];
+  structures: StructureEvent[];
+}
+
+/** Vela "MS Fib Quarters" — Market Structure BOS/CHoCH + Swing Fib Quarter levels (0, 25%, 50%, 75%, 100%) */
+export function computeMSFibQuarters(
+  candles: Candle[],
+  lookbackBars = 80
+): MSFibQuartersResult | null {
+  const n = candles.length;
+  if (n < 24) return null;
+  const lookback = Math.min(Math.max(20, lookbackBars), n);
+  const startIdx = n - lookback;
+  let swingHigh = -Infinity;
+  let swingLow = Infinity;
+  for (let i = startIdx; i < n; i++) {
+    if (candles[i].high > swingHigh) swingHigh = candles[i].high;
+    if (candles[i].low < swingLow) swingLow = candles[i].low;
+  }
+  const span = Math.max(swingHigh - swingLow, 1e-6);
+  const levels = [
+    { ratio: 1, label: "100%", price: swingHigh },
+    { ratio: 0.75, label: "75%", price: swingLow + span * 0.75 },
+    { ratio: 0.5, label: "50% EQ", price: swingLow + span * 0.5 },
+    { ratio: 0.25, label: "25%", price: swingLow + span * 0.25 },
+    { ratio: 0, label: "0%", price: swingLow },
+  ];
+
+  // Detect recent swing BOS / CHoCH breaks
+  const structures: StructureEvent[] = [];
+  let lastSwingH: { idx: number; price: number } | null = null;
+  let lastSwingL: { idx: number; price: number } | null = null;
+  let trend: "bull" | "bear" | null = null;
+
+  for (let i = Math.max(startIdx, 3); i < n - 2; i++) {
+    const c = candles[i];
+    if (
+      c.high > candles[i - 1].high &&
+      c.high > candles[i - 2].high &&
+      c.high >= candles[i + 1].high &&
+      c.high >= candles[i + 2].high
+    ) {
+      lastSwingH = { idx: i, price: c.high };
+    }
+    if (
+      c.low < candles[i - 1].low &&
+      c.low < candles[i - 2].low &&
+      c.low <= candles[i + 1].low &&
+      c.low <= candles[i + 2].low
+    ) {
+      lastSwingL = { idx: i, price: c.low };
+    }
+
+    if (lastSwingH && i > lastSwingH.idx + 1 && c.close > lastSwingH.price) {
+      const evType: "BOS" | "CHoCH" = trend === "bear" ? "CHoCH" : "BOS";
+      structures.push({
+        type: evType,
+        dir: "bull",
+        startIdx: lastSwingH.idx,
+        endIdx: i,
+        price: lastSwingH.price,
+      });
+      trend = "bull";
+      lastSwingH = null;
+    } else if (lastSwingL && i > lastSwingL.idx + 1 && c.close < lastSwingL.price) {
+      const evType: "BOS" | "CHoCH" = trend === "bull" ? "CHoCH" : "BOS";
+      structures.push({
+        type: evType,
+        dir: "bear",
+        startIdx: lastSwingL.idx,
+        endIdx: i,
+        price: lastSwingL.price,
+      });
+      trend = "bear";
+      lastSwingL = null;
+    }
+  }
+
+  return {
+    swingHigh,
+    swingLow,
+    startIdx,
+    levels,
+    structures: structures.slice(-6),
+  };
+}
+
+export interface NYOpenLevel {
+  startIdx: number;
+  price: number;
+  label: string;
+  kind: "ny" | "midnight";
+}
+
+/** Vela "NY Opens" — Plots New York Open (13:30 UTC) and Midnight UTC Open horizontal reference lines */
+export function computeNYOpens(candles: Candle[]): NYOpenLevel[] {
+  const levels: NYOpenLevel[] = [];
+  let prevDay = -1;
+  let lastNyDay = -1;
+
+  for (let i = 0; i < candles.length; i++) {
+    const d = new Date(candles[i].time * 1000);
+    const day = d.getUTCDate();
+    const hh = d.getUTCHours();
+    const mm = d.getUTCMinutes();
+
+    if (day !== prevDay && i > 0) {
+      prevDay = day;
+      levels.push({
+        startIdx: i,
+        price: candles[i].open,
+        label: "Midnight UTC",
+        kind: "midnight",
+      });
+    } else if (prevDay === -1) {
+      prevDay = day;
+    }
+
+    if (day !== lastNyDay && ((hh === 13 && mm >= 30) || hh === 14)) {
+      lastNyDay = day;
+      levels.push({
+        startIdx: i,
+        price: candles[i].open,
+        label: "NY Open",
+        kind: "ny",
+      });
+    }
+  }
+
+  return levels.slice(-4);
+}
+
+export interface ChochSweepEvent {
+  index: number;
+  sweepIdx: number;
+  dir: "bull" | "bear";
+  level: number;
+  target: number;
+  stop: number;
+}
+
+export interface ChochSweepOptions {
+  swingLength?: number;
+  setupExpiryBars?: number;
+  exitMode?: "ATR Stop + ATR Target" | "Swing Stop + 2R Target" | "Fixed R:R (1:2.5)";
+  atrLength?: number;
+  stopAtrMult?: number;
+  targetAtrMult?: number;
+}
+
+/** Vela "CHoCH Sweep" — Detects liquidity sweep followed by Change-of-Character reversal */
+export function computeChochSweeps(
+  candles: Candle[],
+  opts: ChochSweepOptions = {}
+): ChochSweepEvent[] {
+  const events: ChochSweepEvent[] = [];
+  const n = candles.length;
+  if (n < 20) return events;
+
+  const swingLen = Math.max(2, Math.min(30, Math.round(opts.swingLength ?? 5)));
+  const expiry = Math.max(10, Math.min(300, Math.round(opts.setupExpiryBars ?? 100)));
+  const atrLen = Math.max(2, Math.min(50, Math.round(opts.atrLength ?? 14)));
+  const stopMult = Math.max(0.3, Math.min(10, opts.stopAtrMult ?? 1.5));
+  const targetMult = Math.max(0.5, Math.min(15, opts.targetAtrMult ?? 2.5));
+  const exitMode = opts.exitMode ?? "ATR Stop + ATR Target";
+
+  // Precompute ATR for ATR Stop + ATR Target mode
+  const atr: number[] = new Array(n).fill(0);
+  let trSum = 0;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    const pc = i > 0 ? candles[i - 1].close : c.open;
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+    if (i < atrLen) {
+      trSum += tr;
+      atr[i] = trSum / (i + 1);
+    } else {
+      atr[i] = (atr[i - 1] * (atrLen - 1) + tr) / atrLen;
+    }
+  }
+
+  const startBar = Math.max(swingLen + 2, n - expiry);
+  for (let i = startBar; i < n - 2; i++) {
+    const c = candles[i];
+    const windowSlice = candles.slice(Math.max(0, i - swingLen * 2), i);
+    const prevLow = Math.min(...windowSlice.map((b) => b.low));
+    const prevHigh = Math.max(...windowSlice.map((b) => b.high));
+    const last = events[events.length - 1];
+    if (last && i - last.index < Math.max(8, swingLen * 2)) continue;
+
+    const a = Math.max(atr[i], c.close * 0.0005);
+
+    if (c.low < prevLow && c.close > prevLow && c.close > c.open) {
+      const stop =
+        exitMode === "ATR Stop + ATR Target" ? c.close - a * stopMult : c.low;
+      const risk = Math.max(c.close - stop, a * 0.5);
+      const target =
+        exitMode === "ATR Stop + ATR Target"
+          ? c.close + a * targetMult
+          : exitMode === "Fixed R:R (1:2.5)"
+            ? c.close + risk * 2.5
+            : c.close + risk * 2.0;
+      events.push({
+        index: i,
+        sweepIdx: Math.max(0, i - swingLen),
+        dir: "bull",
+        level: prevLow,
+        stop,
+        target,
+      });
+    } else if (c.high > prevHigh && c.close < prevHigh && c.close < c.open) {
+      const stop =
+        exitMode === "ATR Stop + ATR Target" ? c.close + a * stopMult : c.high;
+      const risk = Math.max(stop - c.close, a * 0.5);
+      const target =
+        exitMode === "ATR Stop + ATR Target"
+          ? c.close - a * targetMult
+          : exitMode === "Fixed R:R (1:2.5)"
+            ? c.close - risk * 2.5
+            : c.close - risk * 2.0;
+      events.push({
+        index: i,
+        sweepIdx: Math.max(0, i - swingLen),
+        dir: "bear",
+        level: prevHigh,
+        stop,
+        target,
+      });
+    }
+  }
+
+  return events.slice(-4);
+}
+
+export function computeSMA(candles: Candle[], period: number): (number | null)[] {
+  const out: (number | null)[] = new Array(candles.length).fill(null);
+  if (candles.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < candles.length; i++) {
+    sum += candles[i].close;
+    if (i >= period) sum -= candles[i - period].close;
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  return out;
+}
+
+export function computeSessionVWAP(candles: Candle[]): (number | null)[] {
+  const out: (number | null)[] = new Array(candles.length).fill(null);
+  let cumPV = 0;
+  let cumV = 0;
+  let curDay = -1;
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const day = new Date(c.time * 1000).getUTCDate();
+    if (day !== curDay) {
+      curDay = day;
+      cumPV = 0;
+      cumV = 0;
+    }
+    const tp = (c.high + c.low + c.close) / 3;
+    const v = Math.max(c.volume, 1);
+    cumPV += tp * v;
+    cumV += v;
+    out[i] = cumPV / cumV;
+  }
+  return out;
+}
+
+export function computeDonchian(
+  candles: Candle[],
+  period = 20
+): { upper: (number | null)[]; mid: (number | null)[]; lower: (number | null)[] } {
+  const n = candles.length;
+  const upper: (number | null)[] = new Array(n).fill(null);
+  const lower: (number | null)[] = new Array(n).fill(null);
+  const mid: (number | null)[] = new Array(n).fill(null);
+  for (let i = period - 1; i < n; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - period + 1; j <= i; j++) {
+      if (candles[j].high > hi) hi = candles[j].high;
+      if (candles[j].low < lo) lo = candles[j].low;
+    }
+    upper[i] = hi;
+    lower[i] = lo;
+    mid[i] = (hi + lo) / 2;
+  }
+  return { upper, mid, lower };
+}
+
+export interface AutoFVGZone {
+  startIndex: number;
+  top: number;
+  bottom: number;
+  dir: "bull" | "bear";
+}
+
+export function computeAutoFVGs(candles: Candle[]): AutoFVGZone[] {
+  const zones: AutoFVGZone[] = [];
+  const n = candles.length;
+  for (let i = 2; i < n; i++) {
+    const a = candles[i - 2];
+    const c = candles[i];
+    if (c.low > a.high) {
+      zones.push({ startIndex: i - 1, top: c.low, bottom: a.high, dir: "bull" });
+    } else if (c.high < a.low) {
+      zones.push({ startIndex: i - 1, top: a.low, bottom: c.high, dir: "bear" });
+    }
+  }
+  return zones.slice(-6);
+}
+
+export interface VRVPBin {
+  price: number;
+  vol: number;
+  buyVol: number;
+  isPoc: boolean;
+}
+
+export function computeVRVP(candles: Candle[], firstIdx: number, lastIdx: number, bins = 24): VRVPBin[] {
+  const start = Math.max(0, firstIdx);
+  const end = Math.min(candles.length - 1, lastIdx);
+  if (end <= start) return [];
+
+  let hi = -Infinity;
+  let lo = Infinity;
+  for (let i = start; i <= end; i++) {
+    if (candles[i].high > hi) hi = candles[i].high;
+    if (candles[i].low < lo) lo = candles[i].low;
+  }
+  const span = Math.max(hi - lo, 1e-6);
+  const step = span / bins;
+  const raw = Array.from({ length: bins }, (_, idx) => ({
+    price: lo + (idx + 0.5) * step,
+    vol: 0,
+    buyVol: 0,
+  }));
+
+  for (let i = start; i <= end; i++) {
+    const c = candles[i];
+    const tp = (c.high + c.low + c.close) / 3;
+    const bIdx = Math.max(0, Math.min(bins - 1, Math.floor((tp - lo) / step)));
+    const v = Math.max(c.volume, 1);
+    raw[bIdx].vol += v;
+    raw[bIdx].buyVol += c.close >= c.open ? v : 0;
+  }
+
+  let maxVol = 0;
+  let pocIdx = 0;
+  raw.forEach((b, i) => {
+    if (b.vol > maxVol) {
+      maxVol = b.vol;
+      pocIdx = i;
+    }
+  });
+
+  return raw.map((b, i) => ({ ...b, isPoc: i === pocIdx }));
+}
+
+export interface PivotLevels {
+  p: number;
+  r1: number;
+  r2: number;
+  s1: number;
+  s2: number;
+}
+
+export function computePivotPoints(candles: Candle[]): PivotLevels | null {
+  if (candles.length < 12) return null;
+  const slice = candles.slice(-Math.min(48, candles.length));
+  const h = Math.max(...slice.map((c) => c.high));
+  const l = Math.min(...slice.map((c) => c.low));
+  const c = slice[slice.length - 1].close;
+  const p = (h + l + c) / 3;
+  return {
+    p,
+    r1: 2 * p - l,
+    r2: p + (h - l),
+    s1: 2 * p - h,
+    s2: p - (h - l),
+  };
+}
+
+// ============================================================================
+// REAL VELA BY LUXALGO TOOLKIT & ORDER FLOW COMPUTATION ENGINES
+// ============================================================================
+
+export interface PACStructureEvent {
+  type: "BOS" | "CHoCH" | "CHoCH+";
+  scope: "internal" | "swing";
+  dir: "bull" | "bear";
+  startIdx: number;
+  endIdx: number;
+  price: number;
+}
+
+export interface PACVolumetricOB {
+  startIdx: number;
+  top: number;
+  bottom: number;
+  mid: number;
+  dir: "bull" | "bear";
+  volume: number;
+  sharePct: number;
+  buyPct: number;
+  breaker: boolean;
+}
+
+export interface PACEqLevel {
+  label: "EQH" | "EQL";
+  startIdx: number;
+  endIdx: number;
+  price: number;
+}
+
+export interface PriceActionConceptsResult {
+  structures: PACStructureEvent[];
+  orderBlocks: PACVolumetricOB[];
+  eqLevels: PACEqLevel[];
+  fvgs: AutoFVGZone[];
+  rangeHigh: number;
+  rangeLow: number;
+  equilibrium: number;
+  rangeStartIdx: number;
+}
+
+/**
+ * LuxAlgo® - Price Action Concepts™ [2.3.4]
+ * Real-time BOS / CHoCH / CHoCH+, Volumetric Order Blocks with volume & % share,
+ * Breaker Blocks, Equal Highs/Lows (EQH/EQL), FVGs, and Premium/Discount zones.
+ */
+export function computePriceActionConcepts(
+  candles: Candle[],
+  opts?: {
+    obShowLast?: number;
+  }
+): PriceActionConceptsResult | null {
+  const n = candles.length;
+  if (n < 28) return null;
+
+  const obLimit = Math.max(1, Math.min(12, opts?.obShowLast ?? 5));
+  const structures: PACStructureEvent[] = [];
+  const rawOBs: Omit<PACVolumetricOB, "sharePct">[] = [];
+  const eqLevels: PACEqLevel[] = [];
+
+  // Helper to detect pivots at lookback L
+  const findPivots = (L: number) => {
+    const highs: { idx: number; price: number }[] = [];
+    const lows: { idx: number; price: number }[] = [];
+    for (let i = L; i < n - L; i++) {
+      let isH = true;
+      let isL = true;
+      for (let j = i - L; j <= i + L; j++) {
+        if (j === i) continue;
+        if (candles[j].high >= candles[i].high) isH = false;
+        if (candles[j].low <= candles[i].low) isL = false;
+      }
+      if (isH) highs.push({ idx: i, price: candles[i].high });
+      if (isL) lows.push({ idx: i, price: candles[i].low });
+    }
+    return { highs, lows };
+  };
+
+  const scanDimension = (L: number, scope: "internal" | "swing") => {
+    const { highs, lows } = findPivots(L);
+    let trend: "bull" | "bear" = "bull";
+    let prevHi: { idx: number; price: number } | null = null;
+    let prevLo: { idx: number; price: number } | null = null;
+    let lastHiBroken = -1;
+    let lastLoBroken = -1;
+    let hiPtr = 0;
+    let loPtr = 0;
+
+    for (let i = L; i < n; i++) {
+      while (hiPtr < highs.length && highs[hiPtr].idx <= i - L) {
+        const curH = highs[hiPtr];
+        if (scope === "internal" && prevHi) {
+          const tol = curH.price * 0.00055;
+          if (Math.abs(curH.price - prevHi.price) <= tol && curH.idx - prevHi.idx >= 5 && curH.idx - prevHi.idx <= 60) {
+            eqLevels.push({ label: "EQH", startIdx: prevHi.idx, endIdx: curH.idx, price: (curH.price + prevHi.price) / 2 });
+          }
+        }
+        prevHi = curH;
+        hiPtr++;
+      }
+      while (loPtr < lows.length && lows[loPtr].idx <= i - L) {
+        const curL = lows[loPtr];
+        if (scope === "internal" && prevLo) {
+          const tol = curL.price * 0.00055;
+          if (Math.abs(curL.price - prevLo.price) <= tol && curL.idx - prevLo.idx >= 5 && curL.idx - prevLo.idx <= 60) {
+            eqLevels.push({ label: "EQL", startIdx: prevLo.idx, endIdx: curL.idx, price: (curL.price + prevLo.price) / 2 });
+          }
+        }
+        prevLo = curL;
+        loPtr++;
+      }
+
+      if (prevHi && lastHiBroken !== prevHi.idx && candles[i].close > prevHi.price) {
+        const wasBear = trend === "bear";
+        const type: PACStructureEvent["type"] = wasBear
+          ? prevLo && candles[i].low > prevLo.price
+            ? "CHoCH+"
+            : "CHoCH"
+          : "BOS";
+        structures.push({ type, scope, dir: "bull", startIdx: prevHi.idx, endIdx: i, price: prevHi.price });
+        lastHiBroken = prevHi.idx;
+        trend = "bull";
+
+        // Locate originating bearish demand candle before break -> Bullish Volumetric OB
+        if (scope === "internal") {
+          let obIdx = Math.max(prevHi.idx, i - 12);
+          let lowest = Infinity;
+          for (let k = Math.max(0, i - 14); k < i; k++) {
+            if (candles[k].low < lowest) {
+              lowest = candles[k].low;
+              obIdx = k;
+            }
+          }
+          const obC = candles[obIdx];
+          const top = Math.max(obC.open, obC.close);
+          const bottom = obC.low;
+          const mid = (top + bottom) / 2;
+          const vol = Math.max(1, obC.volume + (candles[obIdx + 1]?.volume ?? 0));
+          const range = Math.max(obC.high - obC.low, 1e-6);
+          const buyPct = Math.round(((obC.close - obC.low) / range) * 100);
+          const breaker = candles.slice(i + 1).some((x) => x.close < bottom);
+          rawOBs.push({ startIdx: obIdx, top, bottom, mid, dir: "bull", volume: vol, buyPct, breaker });
+        }
+      } else if (prevLo && lastLoBroken !== prevLo.idx && candles[i].close < prevLo.price) {
+        const wasBull = trend === "bull";
+        const type: PACStructureEvent["type"] = wasBull
+          ? prevHi && candles[i].high < prevHi.price
+            ? "CHoCH+"
+            : "CHoCH"
+          : "BOS";
+        structures.push({ type, scope, dir: "bear", startIdx: prevLo.idx, endIdx: i, price: prevLo.price });
+        lastLoBroken = prevLo.idx;
+        trend = "bear";
+
+        if (scope === "internal") {
+          let obIdx = Math.max(prevLo.idx, i - 12);
+          let highest = -Infinity;
+          for (let k = Math.max(0, i - 14); k < i; k++) {
+            if (candles[k].high > highest) {
+              highest = candles[k].high;
+              obIdx = k;
+            }
+          }
+          const obC = candles[obIdx];
+          const top = obC.high;
+          const bottom = Math.min(obC.open, obC.close);
+          const mid = (top + bottom) / 2;
+          const vol = Math.max(1, obC.volume + (candles[obIdx + 1]?.volume ?? 0));
+          const range = Math.max(obC.high - obC.low, 1e-6);
+          const buyPct = Math.round(((obC.close - obC.low) / range) * 100);
+          const breaker = candles.slice(i + 1).some((x) => x.close > top);
+          rawOBs.push({ startIdx: obIdx, top, bottom, mid, dir: "bear", volume: vol, buyPct, breaker });
+        }
+      }
+    }
+  };
+
+  scanDimension(4, "internal");
+  scanDimension(10, "swing");
+
+  const recentOBs = rawOBs.slice(-obLimit);
+  const totalObVol = Math.max(1, recentOBs.reduce((acc, ob) => acc + ob.volume, 0));
+  const orderBlocks: PACVolumetricOB[] = recentOBs.map((ob) => ({
+    ...ob,
+    sharePct: Math.max(1, Math.round((ob.volume / totalObVol) * 100)),
+  }));
+
+  const rangeStartIdx = Math.max(0, n - 90);
+  let rangeHigh = -Infinity;
+  let rangeLow = Infinity;
+  for (let i = rangeStartIdx; i < n; i++) {
+    if (candles[i].high > rangeHigh) rangeHigh = candles[i].high;
+    if (candles[i].low < rangeLow) rangeLow = candles[i].low;
+  }
+
+  return {
+    structures: structures.slice(-26),
+    orderBlocks,
+    eqLevels: eqLevels.slice(-6),
+    fvgs: computeAutoFVGs(candles),
+    rangeHigh,
+    rangeLow,
+    equilibrium: (rangeHigh + rangeLow) / 2,
+    rangeStartIdx,
+  };
+}
+
+export interface OscillatorMatrixPoint {
+  moneyFlow: number; // 0..100 (50 neutral)
+  hyperWave: number; // 0..100
+  signal: number; // 0..100
+  upperConfluence: boolean;
+  lowerConfluence: boolean;
+  reversal: "bull" | "bear" | null;
+}
+
+export interface OscillatorDivergence {
+  startIdx: number;
+  endIdx: number;
+  startVal: number;
+  endVal: number;
+  dir: "bull" | "bear";
+}
+
+export interface OscillatorMatrixResult {
+  points: OscillatorMatrixPoint[];
+  divergences: OscillatorDivergence[];
+}
+
+/**
+ * LuxAlgo® - Oscillator Matrix™ [7.2.3]
+ * Smart Money Flow cloud + HyperWave adaptive oscillator & SMA signal +
+ * Divergences + Reversal signals + Upper/Lower Confluence ribbons (0..100 scale).
+ */
+export function computeOscillatorMatrix(
+  candles: Candle[],
+  opts?: {
+    moneyFlowLength?: number;
+    moneyFlowSmooth?: number;
+    hyperWaveLength?: number;
+    signalLength?: number;
+    reversalFactor?: number;
+  }
+): OscillatorMatrixResult {
+  const n = candles.length;
+  if (n < 12) return { points: [], divergences: [] };
+
+  const mfLen = Math.max(5, opts?.moneyFlowLength ?? 35);
+  const mfSmooth = Math.max(2, opts?.moneyFlowSmooth ?? 6);
+  const hwLen = Math.max(3, opts?.hyperWaveLength ?? 7);
+  const sigLen = Math.max(2, opts?.signalLength ?? 3);
+  const revFactor = Math.max(2, opts?.reversalFactor ?? 5);
+
+  // 1. Raw Money Flow (volume-weighted close location value normalized to 0..100)
+  const rawMf: number[] = new Array(n).fill(50);
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - mfLen + 1);
+    let posFlow = 0;
+    let negFlow = 0;
+    for (let k = start; k <= i; k++) {
+      const c = candles[k];
+      const rng = Math.max(c.high - c.low, 1e-6);
+      const clv = (2 * c.close - c.high - c.low) / rng; // -1..+1
+      const v = Math.max(c.volume, 1);
+      if (clv >= 0) posFlow += clv * v;
+      else negFlow += -clv * v;
+    }
+    const tot = posFlow + negFlow;
+    rawMf[i] = tot > 0 ? (posFlow / tot) * 100 : 50;
+  }
+
+  // Smooth Money Flow with EMA
+  const mf: number[] = new Array(n).fill(50);
+  const mfAlpha = 2 / (mfSmooth + 1);
+  mf[0] = rawMf[0];
+  for (let i = 1; i < n; i++) {
+    mf[i] = mfAlpha * rawMf[i] + (1 - mfAlpha) * mf[i - 1];
+  }
+
+  // 2. HyperWave (adaptive fast stochastic-RSI hybrid smoothed cleanly to 0..100)
+  const rsiSeries = computeRSI(candles, Math.max(5, hwLen + 3));
+  const rawHw: number[] = new Array(n).fill(50);
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - hwLen + 1);
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let k = start; k <= i; k++) {
+      if (candles[k].high > hi) hi = candles[k].high;
+      if (candles[k].low < lo) lo = candles[k].low;
+    }
+    const stoch = hi > lo ? ((candles[i].close - lo) / (hi - lo)) * 100 : 50;
+    const r = rsiSeries[i] ?? 50;
+    rawHw[i] = stoch * 0.55 + r * 0.45;
+  }
+
+  const hw: number[] = new Array(n).fill(50);
+  const hwAlpha = 2 / (Math.max(2, Math.round(hwLen / 2)) + 1);
+  hw[0] = rawHw[0];
+  for (let i = 1; i < n; i++) {
+    hw[i] = hwAlpha * rawHw[i] + (1 - hwAlpha) * hw[i - 1];
+  }
+
+  // 3. Signal line (SMA of HyperWave)
+  const sig: number[] = new Array(n).fill(50);
+  for (let i = 0; i < n; i++) {
+    const start = Math.max(0, i - sigLen + 1);
+    let sum = 0;
+    for (let k = start; k <= i; k++) sum += hw[k];
+    sig[i] = sum / (i - start + 1);
+  }
+
+  const points: OscillatorMatrixPoint[] = new Array(n);
+  const bullPivots: { idx: number; val: number; price: number }[] = [];
+  const bearPivots: { idx: number; val: number; price: number }[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const upperConfluence = mf[i] > 60 && hw[i] > 68;
+    const lowerConfluence = mf[i] < 40 && hw[i] < 32;
+    let reversal: "bull" | "bear" | null = null;
+    if (i >= 2) {
+      const crossedUp = hw[i - 1] <= sig[i - 1] && hw[i] > sig[i] && hw[i] < 24 + revFactor * 2;
+      const crossedDown = hw[i - 1] >= sig[i - 1] && hw[i] < sig[i] && hw[i] > 76 - revFactor * 2;
+      if (crossedUp) reversal = "bull";
+      else if (crossedDown) reversal = "bear";
+    }
+    points[i] = {
+      moneyFlow: mf[i],
+      hyperWave: hw[i],
+      signal: sig[i],
+      upperConfluence,
+      lowerConfluence,
+      reversal,
+    };
+
+    if (i >= 3 && i < n - 3) {
+      if (hw[i] < 36 && hw[i] <= hw[i - 1] && hw[i] <= hw[i - 2] && hw[i] <= hw[i + 1] && hw[i] <= hw[i + 2]) {
+        bullPivots.push({ idx: i, val: hw[i], price: candles[i].low });
+      } else if (hw[i] > 64 && hw[i] >= hw[i - 1] && hw[i] >= hw[i - 2] && hw[i] >= hw[i + 1] && hw[i] >= hw[i + 2]) {
+        bearPivots.push({ idx: i, val: hw[i], price: candles[i].high });
+      }
+    }
+  }
+
+  const divergences: OscillatorDivergence[] = [];
+  for (let i = 1; i < bullPivots.length; i++) {
+    const a = bullPivots[i - 1];
+    const b = bullPivots[i];
+    if (b.idx - a.idx >= 5 && b.idx - a.idx <= 45 && b.price < a.price && b.val > a.val + 2) {
+      divergences.push({ startIdx: a.idx, endIdx: b.idx, startVal: a.val, endVal: b.val, dir: "bull" });
+    }
+  }
+  for (let i = 1; i < bearPivots.length; i++) {
+    const a = bearPivots[i - 1];
+    const b = bearPivots[i];
+    if (b.idx - a.idx >= 5 && b.idx - a.idx <= 45 && b.price > a.price && b.val < a.val - 2) {
+      divergences.push({ startIdx: a.idx, endIdx: b.idx, startVal: a.val, endVal: b.val, dir: "bear" });
+    }
+  }
+
+  return { points, divergences: divergences.slice(-10) };
+}
+
+export interface SuperTrendResult {
+  values: number[];
+  directions: ("bull" | "bear")[];
+  flips: { index: number; price: number; dir: "bull" | "bear" }[];
+}
+
+export function computeSuperTrend(
+  candles: Candle[],
+  atrLength = 10,
+  multiplier = 3
+): SuperTrendResult {
+  const n = candles.length;
+  if (n < 5) return { values: [], directions: [], flips: [] };
+  const len = Math.max(2, atrLength);
+  const atr: number[] = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    const tr =
+      i === 0
+        ? candles[i].high - candles[i].low
+        : Math.max(
+            candles[i].high - candles[i].low,
+            Math.abs(candles[i].high - candles[i - 1].close),
+            Math.abs(candles[i].low - candles[i - 1].close)
+          );
+    atr[i] = i === 0 ? tr : (atr[i - 1] * (len - 1) + tr) / len;
+  }
+
+  const upper: number[] = new Array(n).fill(0);
+  const lower: number[] = new Array(n).fill(0);
+  const values: number[] = new Array(n).fill(0);
+  const directions: ("bull" | "bear")[] = new Array(n).fill("bull");
+  const flips: { index: number; price: number; dir: "bull" | "bear" }[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const hl2 = (candles[i].high + candles[i].low) / 2;
+    const bUp = hl2 + multiplier * atr[i];
+    const bLo = hl2 - multiplier * atr[i];
+    if (i === 0) {
+      upper[i] = bUp;
+      lower[i] = bLo;
+      directions[i] = "bull";
+      values[i] = bLo;
+    } else {
+      upper[i] = bUp < upper[i - 1] || candles[i - 1].close > upper[i - 1] ? bUp : upper[i - 1];
+      lower[i] = bLo > lower[i - 1] || candles[i - 1].close < lower[i - 1] ? bLo : lower[i - 1];
+      if (directions[i - 1] === "bull") {
+        directions[i] = candles[i].close < lower[i] ? "bear" : "bull";
+      } else {
+        directions[i] = candles[i].close > upper[i] ? "bull" : "bear";
+      }
+      values[i] = directions[i] === "bull" ? lower[i] : upper[i];
+      if (directions[i] !== directions[i - 1]) {
+        flips.push({ index: i, price: values[i], dir: directions[i] });
+      }
+    }
+  }
+
+  return { values, directions, flips };
+}
+
+export interface MACDResult {
+  macd: (number | null)[];
+  signal: (number | null)[];
+  histogram: (number | null)[];
+}
+
+export function computeMACD(
+  candles: Candle[],
+  fastLen = 12,
+  slowLen = 26,
+  signalLen = 9
+): MACDResult {
+  const n = candles.length;
+  const fast = computeEMA(candles, Math.max(2, fastLen));
+  const slow = computeEMA(candles, Math.max(3, slowLen));
+  const macd: (number | null)[] = new Array(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    if (fast[i] != null && slow[i] != null) {
+      macd[i] = (fast[i] as number) - (slow[i] as number);
+    }
+  }
+  const signal: (number | null)[] = new Array(n).fill(null);
+  const histogram: (number | null)[] = new Array(n).fill(null);
+  const k = 2 / (Math.max(2, signalLen) + 1);
+  let prevSig: number | null = null;
+  for (let i = 0; i < n; i++) {
+    const m = macd[i];
+    if (m == null) continue;
+    prevSig = prevSig == null ? m : m * k + prevSig * (1 - k);
+    signal[i] = prevSig;
+    histogram[i] = m - prevSig;
+  }
+  return { macd, signal, histogram };
+}
+
+export interface CVDResult {
+  deltas: number[];
+  cvd: number[];
+}
+
+export function computeCVD(candles: Candle[]): CVDResult {
+  const n = candles.length;
+  const deltas: number[] = new Array(n).fill(0);
+  const cvd: number[] = new Array(n).fill(0);
+  let running = 0;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
+    const rng = Math.max(c.high - c.low, 1e-6);
+    const bodyBias = (c.close - c.open) / rng; // -1..+1
+    const clv = (2 * c.close - c.high - c.low) / rng;
+    const ratio = Math.max(-1, Math.min(1, bodyBias * 0.6 + clv * 0.4));
+    const delta = c.volume * ratio;
+    deltas[i] = delta;
+    running += delta;
+    cvd[i] = running;
+  }
+  return { deltas, cvd };
+}
+
+export interface VolumeBubble {
+  index: number;
+  price: number;
+  volume: number;
+  buyDominant: boolean;
+  intensity: number; // 0..1
+}
+
+export function computeVolumeBubbles(
+  candles: Candle[],
+  thresholdMult = 1.4
+): VolumeBubble[] {
+  const n = candles.length;
+  if (n < 15) return [];
+  const win = 24;
+  const bubbles: VolumeBubble[] = [];
+  for (let i = win; i < n; i++) {
+    let mean = 0;
+    for (let k = i - win; k < i; k++) mean += candles[k].volume;
+    mean /= win;
+    let variance = 0;
+    for (let k = i - win; k < i; k++) {
+      const d = candles[k].volume - mean;
+      variance += d * d;
+    }
+    const sd = Math.sqrt(variance / win) || 1;
+    const z = (candles[i].volume - mean) / sd;
+    if (z >= thresholdMult) {
+      const c = candles[i];
+      const buyDominant = c.close >= c.open;
+      const price = buyDominant ? (c.close + c.high) / 2 : (c.close + c.low) / 2;
+      bubbles.push({
+        index: i,
+        price,
+        volume: c.volume,
+        buyDominant,
+        intensity: Math.min(1, (z - thresholdMult) / 2.6 + 0.25),
+      });
+    }
+  }
+  return bubbles;
+}

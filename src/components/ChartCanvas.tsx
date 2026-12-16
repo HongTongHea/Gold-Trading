@@ -4,21 +4,41 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Candle,
   ChartCellState,
+  CustomPineScript,
+  DEFAULT_INDICATOR_SETTINGS,
   DrawingLineStyle,
   DrawingObject,
   DrawingPoint,
   DrawingTool,
+  IndicatorSettings,
   PriceScaleMode,
   ThemeMode,
 } from "@/types/trading";
 import {
+  computeAutoFVGs,
   computeBollinger,
+  computeChochSweeps,
+  computeCVD,
+  computeDonchian,
   computeEMA,
   computeHeikinAshi,
   computeLiveSignalSetup,
+  computeMACD,
+  computeMSFibQuarters,
+  computeNYOpens,
   computeOrderBlocks,
+  computeOscillatorMatrix,
+  computePivotPoints,
+  computePriceActionConcepts,
   computeRSI,
+  computeSessionVWAP,
+  computeSMA,
   computeSmartSignals,
+  computeSmartTrail,
+  computeSuperTrend,
+  computeTrendDashboard,
+  computeVolumeBubbles,
+  computeVRVP,
   formatCurrency,
   formatPrice,
   MARKET_MAP,
@@ -31,9 +51,27 @@ import {
   renderDrawing,
 } from "@/lib/drawChartObjects";
 import { DRAWING_TOOL_MAP } from "@/lib/drawingTools";
+import { evaluatePineScript } from "@/lib/pineScriptEngine";
 import { DrawingToolbar } from "./DrawingToolbar";
 import { ReplayPosition } from "./ReplayToolbar";
-import { RotateCcw, EyeOff, Maximize2, ChevronsLeft } from "lucide-react";
+import {
+  RotateCcw,
+  EyeOff,
+  Eye,
+  Maximize2,
+  ChevronsLeft,
+  Plus,
+  Minus,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsRight,
+  BellPlus,
+  Copy,
+  Settings,
+  X,
+  Search,
+  Sparkles,
+} from "lucide-react";
 
 export interface DrawingStyleTemplate {
   color: string;
@@ -47,6 +85,7 @@ interface ChartCanvasProps {
   candles: Candle[];
   sourceLabel?: string;
   isLoading?: boolean;
+  isRefreshing?: boolean;
   isActive: boolean;
   isMultiLayout: boolean;
   theme: ThemeMode;
@@ -58,6 +97,10 @@ interface ChartCanvasProps {
   hideDrawings: boolean;
   selectedDrawingId: string | null;
   savedTemplates: Record<string, DrawingStyleTemplate>;
+  customScripts?: CustomPineScript[];
+  indicatorSettings?: IndicatorSettings;
+  onToggleCustomScript?: (id: string) => void;
+  onOpenIndicatorSettings?: (key: keyof ChartCellState["indicators"]) => void;
   replayMode?: "off" | "selecting" | "active";
   replayCutIndex?: number;
   replayPosition?: ReplayPosition | null;
@@ -72,11 +115,74 @@ interface ChartCanvasProps {
   onReorderDrawing: (id: string, direction: "front" | "back") => void;
   onSaveTemplate: (tool: string, template: DrawingStyleTemplate) => void;
   onToolComplete: (completedTool?: DrawingTool) => void;
+  onExitDrawingTool?: () => void;
   onToggleIndicator: (key: keyof ChartCellState["indicators"]) => void;
+  onToggleIndicatorVisibility?: (key: keyof ChartCellState["indicators"]) => void;
+  onQuickAddAlert?: (price: number) => void;
 }
 
-const PRICE_AXIS_WIDTH = 82;
+const PRICE_AXIS_WIDTH = 88;
 const TIME_AXIS_HEIGHT = 28;
+
+function computeNicePriceTicks(
+  yMin: number,
+  yMax: number,
+  mainH: number
+): { price: number; isMajor: boolean }[] {
+  const span = yMax - yMin;
+  if (!Number.isFinite(span) || span <= 0 || mainH <= 0) return [];
+  const targetCount = Math.max(4, Math.floor(mainH / 46));
+  const rawStep = span / targetCount;
+  const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / pow;
+  const niceNorm = norm <= 1.2 ? 1 : norm <= 2.2 ? 2 : norm <= 3.5 ? 2.5 : norm <= 7 ? 5 : 10;
+  const step = niceNorm * pow;
+  const majorInterval = niceNorm === 1 ? 3 : niceNorm === 2 ? 5 : 2;
+  const firstK = Math.ceil(yMin / step);
+  const lastK = Math.floor(yMax / step);
+  const ticks: { price: number; isMajor: boolean }[] = [];
+  for (let k = firstK; k <= lastK && ticks.length < 40; k++) {
+    ticks.push({
+      price: k * step,
+      isMajor: Math.abs(k) % majorInterval === 0,
+    });
+  }
+  return ticks;
+}
+
+function formatTimeAxisTick(
+  unixSec: number,
+  prevUnixSec: number | null,
+  timeframe: string
+): { label: string; isDayBoundary: boolean } {
+  const d = new Date(unixSec * 1000);
+  if (timeframe === "1D" || timeframe === "1W") {
+    const label = d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+    const isMonthStart = d.getUTCDate() <= 3;
+    return { label, isDayBoundary: isMonthStart };
+  }
+  const prevDay = prevUnixSec != null ? new Date(prevUnixSec * 1000).getUTCDate() : null;
+  const curDay = d.getUTCDate();
+  const hh = d.getUTCHours();
+  const mm = d.getUTCMinutes();
+  const isDayBoundary = (prevDay !== null && curDay !== prevDay) || (hh === 0 && mm === 0);
+  if (isDayBoundary) {
+    const label = d.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+    return { label, isDayBoundary: true };
+  }
+  return {
+    label: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`,
+    isDayBoundary: false,
+  };
+}
 
 const TF_SECONDS: Record<string, number> = {
   "1m": 60,
@@ -115,6 +221,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   candles,
   sourceLabel,
   isLoading,
+  isRefreshing = false,
   isActive,
   isMultiLayout,
   theme,
@@ -126,6 +233,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   hideDrawings,
   selectedDrawingId,
   savedTemplates,
+  customScripts = [],
+  indicatorSettings = DEFAULT_INDICATOR_SETTINGS,
+  onToggleCustomScript,
+  onOpenIndicatorSettings,
   replayMode = "off",
   replayCutIndex,
   replayPosition,
@@ -140,7 +251,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   onReorderDrawing,
   onSaveTemplate,
   onToolComplete,
+  onExitDrawingTool,
   onToggleIndicator,
+  onToggleIndicatorVisibility,
+  onQuickAddAlert,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -164,6 +278,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     x: number;
     y: number;
     startOffset: number;
+    startVisibleCount: number;
     startYScale: number;
     startYPan: number;
     pricePerPx: number;
@@ -171,6 +286,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     x: 0,
     y: 0,
     startOffset: 8,
+    startVisibleCount: 96,
     startYScale: 1,
     startYPan: 0,
     pricePerPx: 1,
@@ -178,21 +294,76 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const [draftStart, setDraftStart] = useState<DrawingPoint | null>(null);
   const [freehandPoints, setFreehandPoints] = useState<DrawingPoint[]>([]);
   const [hoveredDrawingId, setHoveredDrawingId] = useState<string | null>(null);
+  const [axisQuickMenu, setAxisQuickMenu] = useState<{ y: number; price: number } | null>(null);
+  const [pinnedAxisCrosshair, setPinnedAxisCrosshair] = useState<{ y: number; price: number } | null>(null);
+  const [signalSensitivity, setSignalSensitivity] = useState<number>(10);
+  const [sensitivityHydrated, setSensitivityHydrated] = useState<boolean>(false);
+  const [signalSettingsOpen, setSignalSettingsOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("thview_trader_sensitivity_v1");
+      if (raw) {
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= 6 && n <= 18) setSignalSensitivity(n);
+      }
+    } catch {
+      // Ignore storage errors
+    } finally {
+      setSensitivityHydrated(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sensitivityHydrated) return;
+    try {
+      window.localStorage.setItem("thview_trader_sensitivity_v1", String(signalSensitivity));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sensitivityHydrated, signalSensitivity]);
   const [signalHudCollapsed, setSignalHudCollapsed] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
 
-  // Touch gesture state for smooth mobile 1-finger pan & 2-finger pinch zoom
+  // Touch gesture state for smooth mobile & iPad drawing, handle resizing, pan (with inertia), pinch-zoom & axis scaling
   const touchStateRef = useRef<{
-    mode: "pan" | "pinch" | "replayCut";
+    mode:
+      | "pan"
+      | "pinch"
+      | "priceAxis"
+      | "timeAxis"
+      | "replayCut"
+      | "brush"
+      | "tapPlace"
+      | "draw2pt"
+      | "draw2ptSecond"
+      | "drawingDrag";
     startX: number;
     startY: number;
+    lastX: number;
+    lastY: number;
+    lastTime: number;
+    startTime: number;
+    vxBarsPerMs: number;
+    moved: boolean;
     startOffset: number;
+    startYScale: number;
     startYPan: number;
     pricePerPx: number;
     startPinchDist: number;
     startVisibleCount: number;
+    startPoint?: DrawingPoint;
   } | null>(null);
+  const freehandPointsRef = useRef<DrawingPoint[]>([]);
+  const lastTapRef = useRef<{ time: number; zone: "plot" | "priceAxis" | "timeAxis" } | null>(null);
+  const inertiaRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (inertiaRafRef.current != null) cancelAnimationFrame(inertiaRafRef.current);
+    };
+  }, []);
 
   // Moving or resizing a selected drawing directly on canvas
   const drawingDragRef = useRef<{
@@ -214,6 +385,45 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }, 1000);
     return () => clearInterval(id);
   }, []);
+
+  // Close right-axis quick action menu when symbol/timeframe changes or user presses Escape
+  useEffect(() => {
+    setAxisQuickMenu(null);
+    setPinnedAxisCrosshair(null);
+  }, [cell.symbol, cell.timeframe]);
+
+  // Global window-level drag tracking for smooth right-price-axis & bottom-time-axis scaling
+  useEffect(() => {
+    if (activeDragMode !== "priceAxis" && activeDragMode !== "timeAxis") return;
+
+    const onWinMove = (e: MouseEvent) => {
+      if (activeDragMode === "priceAxis") {
+        const dy = e.clientY - dragStartRef.current.y;
+        const factor = Math.exp(dy * 0.0055);
+        setYScaleFactor(Math.max(0.18, Math.min(7, dragStartRef.current.startYScale * factor)));
+      } else if (activeDragMode === "timeAxis") {
+        // TradingView / Vela style: drag right expands candles (zoom in), drag left compresses (zoom out)
+        const dx = e.clientX - dragStartRef.current.x;
+        const zoomFactor = Math.exp(-dx * 0.0045);
+        const nextCount = Math.max(
+          16,
+          Math.min(260, Math.round(dragStartRef.current.startVisibleCount * zoomFactor))
+        );
+        setVisibleCount(nextCount);
+      }
+    };
+
+    const onWinUp = () => {
+      setActiveDragMode(null);
+    };
+
+    window.addEventListener("mousemove", onWinMove);
+    window.addEventListener("mouseup", onWinUp);
+    return () => {
+      window.removeEventListener("mousemove", onWinMove);
+      window.removeEventListener("mouseup", onWinUp);
+    };
+  }, [activeDragMode]);
 
   // Reset vertical scale/pan when symbol changes
   useEffect(() => {
@@ -245,20 +455,38 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   }, [candles, cell.chartStyle]);
 
   const ema20 = useMemo(
-    () => (cell.indicators.emaRibbon ? computeEMA(candles, 20) : []),
-    [candles, cell.indicators.emaRibbon]
+    () => (cell.indicators.emaRibbon ? computeEMA(candles, indicatorSettings.emaRibbon.fastLength) : []),
+    [candles, cell.indicators.emaRibbon, indicatorSettings.emaRibbon.fastLength]
   );
   const ema50 = useMemo(
-    () => (cell.indicators.emaRibbon ? computeEMA(candles, 50) : []),
-    [candles, cell.indicators.emaRibbon]
+    () => (cell.indicators.emaRibbon ? computeEMA(candles, indicatorSettings.emaRibbon.slowLength) : []),
+    [candles, cell.indicators.emaRibbon, indicatorSettings.emaRibbon.slowLength]
   );
   const bollinger = useMemo(
-    () => (cell.indicators.bollinger ? computeBollinger(candles, 20, 2) : null),
-    [candles, cell.indicators.bollinger]
+    () =>
+      cell.indicators.bollinger
+        ? computeBollinger(candles, indicatorSettings.bollinger.length, indicatorSettings.bollinger.mult)
+        : null,
+    [candles, cell.indicators.bollinger, indicatorSettings.bollinger.length, indicatorSettings.bollinger.mult]
   );
+  const effectiveSensitivity = indicatorSettings.smartSignals.sensitivity ?? signalSensitivity;
   const smartSignals = useMemo(
     () => (cell.indicators.smartSignals ? computeSmartSignals(candles) : []),
     [candles, cell.indicators.smartSignals]
+  );
+  const smartTrail = useMemo(
+    () =>
+      cell.indicators.smartSignals
+        ? computeSmartTrail(candles, effectiveSensitivity)
+        : { points: [], exitMarkers: [] },
+    [candles, cell.indicators.smartSignals, effectiveSensitivity]
+  );
+  const trendDashboard = useMemo(
+    () =>
+      cell.indicators.smartSignals
+        ? computeTrendDashboard(candles, smartTrail.points, effectiveSensitivity)
+        : null,
+    [candles, cell.indicators.smartSignals, smartTrail.points, effectiveSensitivity]
   );
   const displayedSetup = useMemo(
     () => (cell.indicators.tradeLevels ? computeLiveSignalSetup(candles, market.decimals) : null),
@@ -269,8 +497,126 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     [candles, cell.indicators.orderBlocks]
   );
   const rsiSeries = useMemo(
-    () => (cell.indicators.rsi ? computeRSI(candles, 14) : []),
-    [candles, cell.indicators.rsi]
+    () => (cell.indicators.rsi ? computeRSI(candles, indicatorSettings.rsi.length) : []),
+    [candles, cell.indicators.rsi, indicatorSettings.rsi.length]
+  );
+  const msFibQuarters = useMemo(
+    () =>
+      cell.indicators.msFibQuarters
+        ? computeMSFibQuarters(candles, indicatorSettings.msFibQuarters.lookbackBars)
+        : null,
+    [candles, cell.indicators.msFibQuarters, indicatorSettings.msFibQuarters.lookbackBars]
+  );
+  const nyOpens = useMemo(
+    () => (cell.indicators.nyOpens ? computeNYOpens(candles) : []),
+    [candles, cell.indicators.nyOpens]
+  );
+  const chochSweeps = useMemo(
+    () =>
+      cell.indicators.chochSweep
+        ? computeChochSweeps(candles, {
+            swingLength: indicatorSettings.chochSweep.swingLength,
+            setupExpiryBars: indicatorSettings.chochSweep.setupExpiryBars,
+            exitMode: indicatorSettings.chochSweep.exitMode,
+            atrLength: indicatorSettings.chochSweep.atrLength,
+            stopAtrMult: indicatorSettings.chochSweep.stopAtrMult,
+            targetAtrMult: indicatorSettings.chochSweep.targetAtrMult,
+          })
+        : [],
+    [candles, cell.indicators.chochSweep, indicatorSettings.chochSweep]
+  );
+  const vwapSeries = useMemo(
+    () => (cell.indicators.vwap ? computeSessionVWAP(candles) : []),
+    [candles, cell.indicators.vwap]
+  );
+  const sma200Series = useMemo(
+    () =>
+      cell.indicators.sma200
+        ? computeSMA(
+            candles,
+            Math.min(indicatorSettings.sma200.length, Math.max(10, Math.floor(candles.length * 0.8)))
+          )
+        : [],
+    [candles, cell.indicators.sma200, indicatorSettings.sma200.length]
+  );
+  const donchian = useMemo(
+    () => (cell.indicators.donchian ? computeDonchian(candles, indicatorSettings.donchian.length) : null),
+    [candles, cell.indicators.donchian, indicatorSettings.donchian.length]
+  );
+  const autoFvgs = useMemo(
+    () => (cell.indicators.autoFvg ? computeAutoFVGs(candles) : []),
+    [candles, cell.indicators.autoFvg]
+  );
+  const pivotLevels = useMemo(
+    () => (cell.indicators.pivots ? computePivotPoints(candles) : null),
+    [candles, cell.indicators.pivots]
+  );
+  const isIndVisible = (k: keyof ChartCellState["indicators"]) =>
+    Boolean(cell.indicators[k]) && !cell.hiddenIndicators?.[k];
+
+  const pacData = useMemo(
+    () =>
+      cell.indicators.priceActionConcepts
+        ? computePriceActionConcepts(candles, {
+            obShowLast: indicatorSettings.priceActionConcepts.obShowLast,
+          })
+        : null,
+    [candles, cell.indicators.priceActionConcepts, indicatorSettings.priceActionConcepts.obShowLast]
+  );
+  const oscMatrix = useMemo(
+    () =>
+      cell.indicators.oscillatorMatrix
+        ? computeOscillatorMatrix(candles, {
+            moneyFlowLength: indicatorSettings.oscillatorMatrix.moneyFlowLength,
+            moneyFlowSmooth: indicatorSettings.oscillatorMatrix.moneyFlowSmooth,
+            hyperWaveLength: indicatorSettings.oscillatorMatrix.hyperWaveLength,
+            signalLength: indicatorSettings.oscillatorMatrix.signalLength,
+            reversalFactor: indicatorSettings.oscillatorMatrix.reversalFactor,
+          })
+        : null,
+    [candles, cell.indicators.oscillatorMatrix, indicatorSettings.oscillatorMatrix]
+  );
+  const superTrend = useMemo(
+    () =>
+      cell.indicators.superTrend
+        ? computeSuperTrend(
+            candles,
+            indicatorSettings.superTrend.atrLength,
+            indicatorSettings.superTrend.multiplier
+          )
+        : null,
+    [candles, cell.indicators.superTrend, indicatorSettings.superTrend]
+  );
+  const macdData = useMemo(
+    () =>
+      cell.indicators.macd
+        ? computeMACD(
+            candles,
+            indicatorSettings.macd.fastLength,
+            indicatorSettings.macd.slowLength,
+            indicatorSettings.macd.signalLength
+          )
+        : null,
+    [candles, cell.indicators.macd, indicatorSettings.macd]
+  );
+  const cvdData = useMemo(
+    () => (cell.indicators.cvd ? computeCVD(candles) : null),
+    [candles, cell.indicators.cvd]
+  );
+  const volumeBubbles = useMemo(
+    () =>
+      cell.indicators.volumeBubbles
+        ? computeVolumeBubbles(candles, indicatorSettings.volumeBubbles.thresholdMult)
+        : [],
+    [candles, cell.indicators.volumeBubbles, indicatorSettings.volumeBubbles.thresholdMult]
+  );
+
+  const evaluatedPineScripts = useMemo(
+    () =>
+      customScripts
+        .filter((s) => s.enabled)
+        .map((s) => ({ script: s, result: evaluatePineScript(s.code, displayCandles) })),
+    [customScripts, displayCandles]
   );
 
   useEffect(() => {
@@ -294,8 +640,29 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const geometry = useMemo(() => {
     const plotW = Math.max(100, size.width - PRICE_AXIS_WIDTH);
     const totalPlotH = Math.max(100, size.height - TIME_AXIS_HEIGHT);
-    const rsiH = cell.indicators.rsi ? Math.min(115, Math.floor(totalPlotH * 0.24)) : 0;
-    const mainH = totalPlotH - rsiH;
+    const activeLowerPanes: ("oscillatorMatrix" | "rsi" | "macd" | "cvd")[] = [];
+    if (cell.indicators.oscillatorMatrix && !cell.hiddenIndicators?.oscillatorMatrix) {
+      activeLowerPanes.push("oscillatorMatrix");
+    }
+    if (cell.indicators.rsi && !cell.hiddenIndicators?.rsi) {
+      activeLowerPanes.push("rsi");
+    }
+    if (cell.indicators.macd && !cell.hiddenIndicators?.macd) {
+      activeLowerPanes.push("macd");
+    }
+    if (cell.indicators.cvd && !cell.hiddenIndicators?.cvd) {
+      activeLowerPanes.push("cvd");
+    }
+    const perPaneH =
+      activeLowerPanes.length > 0
+        ? Math.min(
+            120,
+            Math.max(76, Math.floor((totalPlotH * Math.min(0.42, 0.24 * activeLowerPanes.length)) / activeLowerPanes.length))
+          )
+        : 0;
+    const totalLowerH = perPaneH * activeLowerPanes.length;
+    const rsiH = cell.indicators.rsi && !cell.hiddenIndicators?.rsi ? perPaneH : 0;
+    const mainH = Math.max(120, totalPlotH - totalLowerH);
 
     const totalBars = displayCandles.length;
     const endFloat = totalBars - 1 + rightOffset;
@@ -355,6 +722,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       totalPlotH,
       mainH,
       rsiH,
+      activeLowerPanes,
+      perPaneH,
       startFloat,
       endFloat,
       firstIdx,
@@ -375,6 +744,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     visibleCount,
     rightOffset,
     cell.indicators.rsi,
+    cell.indicators.oscillatorMatrix,
+    cell.indicators.macd,
+    cell.indicators.cvd,
+    cell.hiddenIndicators,
     bollinger,
     market.basePrice,
     priceScaleMode,
@@ -440,7 +813,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       plotW,
       totalPlotH,
       mainH,
-      rsiH,
+      activeLowerPanes,
+      perPaneH,
       firstIdx,
       lastIdx,
       baseOpen,
@@ -480,43 +854,88 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
     ctx.restore();
 
-    // 2. Price Grid
-    const priceSteps = Math.max(4, Math.floor(mainH / 64));
-    ctx.strokeStyle = palette.grid;
+    // 2. Price Grid (Vela / TradingView clean nice-number intervals with major & minor ticks)
+    const niceTicks = computeNicePriceTicks(yMin, yMax, mainH);
     ctx.lineWidth = 1;
-    ctx.font = "500 11px JetBrains Mono, ui-monospace, monospace";
-    ctx.fillStyle = palette.text;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
 
-    for (let s = 1; s < priceSteps; s++) {
-      const price = yMin + ((yMax - yMin) * s) / priceSteps;
-      const y = Math.round(priceToY(price)) + 0.5;
+    for (const tick of niceTicks) {
+      const y = Math.round(priceToY(tick.price)) + 0.5;
+      if (y < 8 || y > mainH - 8) continue;
+
+      // Subtle horizontal plot grid line
+      ctx.strokeStyle = palette.grid;
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(plotW, y);
       ctx.stroke();
-      ctx.fillText(formatAxisPrice(price), plotW + 8, y);
+
+      // Vela-style right-axis tick dash (longer bright dash for major ticks, short subtle dash for minor)
+      ctx.strokeStyle = tick.isMajor
+        ? isLight
+          ? "rgba(75, 85, 99, 0.5)"
+          : "rgba(180, 184, 196, 0.45)"
+        : isLight
+          ? "rgba(156, 163, 175, 0.35)"
+          : "rgba(120, 124, 136, 0.32)";
+      ctx.beginPath();
+      ctx.moveTo(plotW + 1, y);
+      ctx.lineTo(plotW + (tick.isMajor ? 8 : 4), y);
+      ctx.stroke();
+
+      ctx.font = tick.isMajor
+        ? "600 11px JetBrains Mono, ui-monospace, monospace"
+        : "500 10.5px JetBrains Mono, ui-monospace, monospace";
+      ctx.fillStyle = tick.isMajor
+        ? isLight
+          ? "#374151"
+          : "#c4c7d0"
+        : isLight
+          ? "#9ca3af"
+          : "#6c707d";
+      ctx.fillText(formatAxisPrice(tick.price), plotW + 12, y);
     }
 
-    // Time Grid
-    const barStep = Math.max(4, Math.ceil(95 / Math.max(barWidth, 1)));
+    // Time Grid (clean evenly spaced labels with bold day boundaries like Vela: "16:00  18:00  20:00  Dec 16  02:00")
+    const barStep = Math.max(4, Math.ceil(96 / Math.max(barWidth, 1)));
     const firstGridIdx = Math.ceil(firstIdx / barStep) * barStep;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    let prevTickTime: number | null = null;
 
     for (let i = firstGridIdx; i <= lastIdx; i += barStep) {
       const c = displayCandles[i];
       if (!c) continue;
       const x = Math.round(indexToX(i)) + 0.5;
-      if (x < 0 || x > plotW) continue;
+      if (x < 18 || x > plotW - 18) continue;
+
+      ctx.strokeStyle = palette.grid;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, totalPlotH);
       ctx.stroke();
 
-      ctx.fillStyle = palette.text;
-      ctx.fillText(formatAxisTime(c.time, cell.timeframe), x, totalPlotH + TIME_AXIS_HEIGHT / 2 + 1);
+      // Subtle axis notch on bottom time border
+      ctx.strokeStyle = isLight ? "rgba(107, 114, 128, 0.3)" : "rgba(148, 152, 166, 0.25)";
+      ctx.beginPath();
+      ctx.moveTo(x, totalPlotH + 1);
+      ctx.lineTo(x, totalPlotH + 4);
+      ctx.stroke();
+
+      const { label, isDayBoundary } = formatTimeAxisTick(c.time, prevTickTime, cell.timeframe);
+      prevTickTime = c.time;
+      ctx.font = isDayBoundary
+        ? "700 11px Inter, system-ui, sans-serif"
+        : "500 11px Inter, system-ui, sans-serif";
+      ctx.fillStyle = isDayBoundary
+        ? isLight
+          ? "#111827"
+          : "#e4e6ed"
+        : isLight
+          ? "#6b7280"
+          : "#8e929f";
+      ctx.fillText(label, x, totalPlotH + TIME_AXIS_HEIGHT / 2 + 1);
     }
 
     // Clip to main chart plot area
@@ -546,6 +965,539 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
         ctx.fillText(`${isBull ? "BULL OB" : "BEAR OB"} • ${ob.strength}`, plotW - 8, yTop + h / 2);
+      }
+    }
+
+    // 3b. Vela "Auto FVG" (Fair Value Gaps)
+    if (isIndVisible("autoFvg") && autoFvgs.length > 0) {
+      for (const fvg of autoFvgs) {
+        const x1 = indexToX(fvg.startIndex);
+        if (x1 > plotW) continue;
+        const yTop = priceToY(fvg.top);
+        const yBot = priceToY(fvg.bottom);
+        const h = Math.max(3, yBot - yTop);
+        ctx.fillStyle = fvg.dir === "bull" ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.14)";
+        ctx.strokeStyle = fvg.dir === "bull" ? "rgba(16, 185, 129, 0.45)" : "rgba(239, 68, 68, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(x1, yTop, Math.max(0, plotW - x1), h);
+        ctx.strokeRect(x1, yTop + 0.5, Math.max(0, plotW - x1), h);
+        ctx.fillStyle = fvg.dir === "bull" ? "#10b981" : "#ef4444";
+        ctx.font = "600 9px JetBrains Mono, monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(fvg.dir === "bull" ? "FVG +" : "FVG -", plotW - 8, yTop + h / 2);
+      }
+    }
+
+    // 3c. Vela "VRVP" (Visible Range Volume Profile along right edge of plot)
+    if (isIndVisible("vrvp") && displayCandles.length > 0) {
+      const bins = computeVRVP(displayCandles, firstIdx, lastIdx, indicatorSettings.vrvp.bins);
+      const maxBinVol = Math.max(...bins.map((b) => b.vol), 1);
+      const maxProfileW = Math.min(115, plotW * 0.22);
+      const binH = Math.max(4, (mainH / Math.max(bins.length, 1)) * 0.72);
+      for (const b of bins) {
+        const y = priceToY(b.price);
+        if (y < 4 || y > mainH - 4) continue;
+        const totalW = (b.vol / maxBinVol) * maxProfileW;
+        const buyW = (b.buyVol / Math.max(b.vol, 1)) * totalW;
+        const sellW = totalW - buyW;
+        const highlightPoc = b.isPoc && indicatorSettings.vrvp.showPoc;
+        ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.45)" : "rgba(8, 153, 129, 0.24)";
+        ctx.fillRect(plotW - totalW, y - binH / 2, buyW, binH);
+        ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.65)" : "rgba(242, 54, 69, 0.24)";
+        ctx.fillRect(plotW - sellW, y - binH / 2, sellW, binH);
+        if (highlightPoc) {
+          ctx.strokeStyle = "rgba(245, 158, 11, 0.75)";
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(plotW, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    // 3d. Vela "MS Fib Quarters" (BOS/CHoCH + 0% / 25% / 50% / 75% / 100% Swing Fib Levels)
+    if (isIndVisible("msFibQuarters") && msFibQuarters) {
+      const xStart = Math.max(0, indexToX(msFibQuarters.startIdx));
+      if (indicatorSettings.msFibQuarters.showQuarterLevels) {
+        for (const lv of msFibQuarters.levels) {
+          const y = Math.round(priceToY(lv.price)) + 0.5;
+          if (y < 10 || y > mainH - 10) continue;
+          const isEq = lv.ratio === 0.5;
+          const isEdge = lv.ratio === 0 || lv.ratio === 1;
+          ctx.strokeStyle = isEq
+            ? "rgba(245, 158, 11, 0.55)"
+            : isEdge
+              ? "rgba(96, 165, 250, 0.55)"
+              : "rgba(148, 163, 184, 0.30)";
+          ctx.lineWidth = isEq ? 1.2 : 1;
+          ctx.setLineDash(isEdge ? [] : [4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(xStart, y);
+          ctx.lineTo(plotW, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = isEq ? "#f59e0b" : "#94a3b8";
+          ctx.font = "600 9.5px JetBrains Mono, monospace";
+          ctx.textAlign = "right";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(`${lv.label} · ${formatPrice(lv.price, market.decimals)}`, plotW - 6, y - 2);
+        }
+      }
+
+      for (const ev of msFibQuarters.structures) {
+        if (ev.type === "BOS" && !indicatorSettings.msFibQuarters.showBos) continue;
+        if (ev.type === "CHoCH" && !indicatorSettings.msFibQuarters.showChoch) continue;
+        const ex1 = indexToX(ev.startIdx);
+        const ex2 = indexToX(ev.endIdx);
+        if (ex2 < 0 || ex1 > plotW) continue;
+        const ey = Math.round(priceToY(ev.price)) + 0.5;
+        const color = ev.dir === "bull" ? "#10b981" : "#ef4444";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash(ev.type === "CHoCH" ? [3, 2] : []);
+        ctx.beginPath();
+        ctx.moveTo(ex1, ey);
+        ctx.lineTo(ex2, ey);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.font = "700 9.5px JetBrains Mono, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = ev.dir === "bull" ? "bottom" : "top";
+        ctx.fillText(ev.type, (ex1 + ex2) / 2, ev.dir === "bull" ? ey - 3 : ey + 3);
+      }
+    }
+
+    // 3e. Vela "NY Opens" (New York Open 13:30 UTC & Midnight UTC Open Reference Lines)
+    if (isIndVisible("nyOpens") && nyOpens.length > 0) {
+      for (const lv of nyOpens) {
+        if (lv.kind === "ny" && !indicatorSettings.nyOpens.showNyOpen) continue;
+        if (lv.kind === "midnight" && !indicatorSettings.nyOpens.showMidnightUtc) continue;
+        const sx = Math.max(0, indexToX(lv.startIdx));
+        const y = Math.round(priceToY(lv.price)) + 0.5;
+        if (sx > plotW || y < 8 || y > mainH - 8) continue;
+        const color = lv.kind === "ny" ? "#60a5fa" : "#a78bfa";
+        if (lv.kind === "ny" && indicatorSettings.nyOpens.showSessionTint) {
+          ctx.fillStyle = "rgba(96, 165, 250, 0.045)";
+          ctx.fillRect(sx, 0, Math.min(plotW - sx, barWidth * 16), mainH);
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(sx, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.font = "600 9.5px JetBrains Mono, monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(`${lv.label} · ${formatPrice(lv.price, market.decimals)}`, plotW - 6, y - 2);
+      }
+    }
+
+    // 3f. Vela "CHoCH Sweep" (Liquidity Sweep + Reversal Setup Overlay)
+    if (isIndVisible("chochSweep") && chochSweeps.length > 0 && indicatorSettings.chochSweep.showChoch) {
+      for (const sw of chochSweeps) {
+        const sx = indexToX(sw.sweepIdx);
+        const ex = indexToX(sw.index);
+        if (ex < 0 || sx > plotW) continue;
+        const ly = Math.round(priceToY(sw.level)) + 0.5;
+        const color = sw.dir === "bull" ? "#10b981" : "#ef4444";
+
+        if (indicatorSettings.chochSweep.showPendingLevels) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(sx, ly);
+          ctx.lineTo(ex + barWidth * 2, ly);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        ctx.fillStyle = color;
+        ctx.font = "700 9px JetBrains Mono, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = sw.dir === "bull" ? "bottom" : "top";
+        ctx.fillText("CHoCH", (sx + ex) / 2, sw.dir === "bull" ? ly - 3 : ly + 3);
+
+        if (indicatorSettings.chochSweep.showPendingLevels) {
+          const boxW = Math.max(24, barWidth * 6);
+          const entryY = priceToY(displayCandles[sw.index]?.close ?? sw.level);
+          const tpY = priceToY(sw.target);
+          const slY = priceToY(sw.stop);
+          ctx.fillStyle = "rgba(16, 185, 129, 0.12)";
+          ctx.fillRect(ex, Math.min(entryY, tpY), boxW, Math.abs(tpY - entryY));
+          ctx.fillStyle = "rgba(239, 68, 68, 0.12)";
+          ctx.fillRect(ex, Math.min(entryY, slY), boxW, Math.abs(slY - entryY));
+        }
+      }
+    }
+
+    // 3g. Standard Pivot Points (P, R1, R2, S1, S2)
+    if (isIndVisible("pivots") && pivotLevels) {
+      const pList = [
+        { k: "R2", v: pivotLevels.r2, c: "#ef4444" },
+        { k: "R1", v: pivotLevels.r1, c: "#f87171" },
+        { k: "P", v: pivotLevels.p, c: "#f59e0b" },
+        { k: "S1", v: pivotLevels.s1, c: "#34d399" },
+        { k: "S2", v: pivotLevels.s2, c: "#10b981" },
+      ];
+      for (const pl of pList) {
+        const y = Math.round(priceToY(pl.v)) + 0.5;
+        if (y < 10 || y > mainH - 10) continue;
+        ctx.strokeStyle = pl.c;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = pl.c;
+        ctx.font = "600 9.5px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(`${pl.k} ${formatPrice(pl.v, market.decimals)}`, 8, y - 2);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // 3h. Donchian Channels (20)
+    if (isIndVisible("donchian") && donchian) {
+      const drawDc = (arr: (number | null)[], color: string, dashed = false) => {
+        ctx.beginPath();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.15;
+        if (dashed) ctx.setLineDash([4, 3]);
+        let started = false;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const val = arr[i];
+          if (val == null) continue;
+          const x = indexToX(i);
+          const y = priceToY(val);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      drawDc(donchian.upper, "rgba(34, 211, 238, 0.7)");
+      drawDc(donchian.mid, "rgba(148, 163, 184, 0.45)", true);
+      drawDc(donchian.lower, "rgba(34, 211, 238, 0.7)");
+    }
+
+    // 3i. Session VWAP & SMA 200
+    if (isIndVisible("vwap") && vwapSeries.length) {
+      ctx.beginPath();
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 1.5;
+      let started = false;
+      for (let i = firstIdx; i <= lastIdx; i++) {
+        const val = vwapSeries[i];
+        if (val == null) continue;
+        const x = indexToX(i);
+        const y = priceToY(val);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+
+    if (isIndVisible("sma200") && sma200Series.length) {
+      ctx.beginPath();
+      ctx.strokeStyle = "#e4e4e7";
+      ctx.lineWidth = 1.6;
+      let started = false;
+      for (let i = firstIdx; i <= lastIdx; i++) {
+        const val = sma200Series[i];
+        if (val == null) continue;
+        const x = indexToX(i);
+        const y = priceToY(val);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // 3k. LuxAlgo® - Price Action Concepts™ [2.3.4]
+    if (isIndVisible("priceActionConcepts") && pacData) {
+      const pacCfg = indicatorSettings.priceActionConcepts;
+
+      // Premium / Equilibrium / Discount zones
+      if (pacCfg.showPremiumDiscount) {
+        const x0 = Math.max(0, indexToX(pacData.rangeStartIdx));
+        const yHi = priceToY(pacData.rangeHigh);
+        const yEq = priceToY(pacData.equilibrium);
+        const yLo = priceToY(pacData.rangeLow);
+        const premH = Math.max(6, (yEq - yHi) * 0.25);
+        const discH = Math.max(6, (yLo - yEq) * 0.25);
+
+        ctx.fillStyle = "rgba(242, 54, 69, 0.08)";
+        ctx.fillRect(x0, yHi, plotW - x0, premH);
+        ctx.fillStyle = "rgba(8, 153, 129, 0.08)";
+        ctx.fillRect(x0, yLo - discH, plotW - x0, discH);
+
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x0, yEq);
+        ctx.lineTo(plotW, yEq);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = "600 9px Inter, system-ui, sans-serif";
+        ctx.textAlign = "right";
+        ctx.fillStyle = "rgba(251, 113, 133, 0.85)";
+        ctx.textBaseline = "top";
+        ctx.fillText("Premium", plotW - 6, yHi + 3);
+        ctx.fillStyle = "rgba(148, 163, 184, 0.8)";
+        ctx.textBaseline = "bottom";
+        ctx.fillText("Equilibrium", plotW - 6, yEq - 2);
+        ctx.fillStyle = "rgba(52, 211, 153, 0.85)";
+        ctx.textBaseline = "bottom";
+        ctx.fillText("Discount", plotW - 6, yLo - 3);
+      }
+
+      // Volumetric Order Blocks with volume & % metrics (matching Vela PAC)
+      for (const ob of pacData.orderBlocks) {
+        if (ob.breaker && !pacCfg.showBreakers) continue;
+        const xStart = Math.max(0, indexToX(ob.startIdx));
+        if (xStart > plotW) continue;
+        const yTop = priceToY(ob.top);
+        const yBot = priceToY(ob.bottom);
+        const h = Math.max(8, yBot - yTop);
+        const isBull = ob.dir === "bull";
+        const baseColor = ob.breaker
+          ? "168, 85, 247"
+          : isBull
+          ? "8, 153, 129"
+          : "242, 54, 69";
+
+        ctx.fillStyle = `rgba(${baseColor}, ${ob.breaker ? 0.14 : 0.19})`;
+        ctx.fillRect(xStart, yTop, plotW - xStart, h);
+        ctx.strokeStyle = `rgba(${baseColor}, 0.62)`;
+        ctx.lineWidth = 1;
+        if (ob.breaker) ctx.setLineDash([4, 3]);
+        ctx.strokeRect(xStart, yTop, plotW - xStart, h);
+        ctx.setLineDash([]);
+
+        // Midline
+        const yMid = (yTop + yBot) / 2;
+        ctx.strokeStyle = `rgba(${baseColor}, 0.35)`;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(xStart, yMid);
+        ctx.lineTo(plotW, yMid);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (pacCfg.showObMetrics) {
+          const volStr =
+            ob.volume >= 1000 ? `${(ob.volume / 1000).toFixed(2)}K` : ob.volume.toFixed(0);
+          const label = `${ob.breaker ? "Breaker · " : ""}${volStr} (${ob.sharePct}%)`;
+          ctx.fillStyle = ob.breaker ? "#d8b4fe" : isBull ? "#34d399" : "#fb7185";
+          ctx.font = "600 9.5px JetBrains Mono, monospace";
+          ctx.textAlign = "right";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, plotW - 6, yMid);
+        }
+      }
+
+      // PAC FVG Imbalances
+      if (pacCfg.showFvg) {
+        for (const z of pacData.fvgs) {
+          const xStart = Math.max(0, indexToX(z.startIndex));
+          if (xStart > plotW) continue;
+          const yTop = priceToY(z.top);
+          const yBot = priceToY(z.bottom);
+          ctx.fillStyle =
+            z.dir === "bull" ? "rgba(16, 185, 129, 0.10)" : "rgba(244, 63, 94, 0.10)";
+          ctx.fillRect(xStart, yTop, plotW - xStart, Math.max(3, yBot - yTop));
+        }
+      }
+
+      // Equal Highs / Equal Lows (EQH / EQL)
+      if (pacCfg.showEqhl) {
+        for (const eq of pacData.eqLevels) {
+          if (eq.endIdx < firstIdx || eq.startIdx > lastIdx) continue;
+          const x1 = indexToX(eq.startIdx);
+          const x2 = indexToX(eq.endIdx);
+          const y = Math.round(priceToY(eq.price)) + 0.5;
+          const col = eq.label === "EQH" ? "#f59e0b" : "#38bdf8";
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = col;
+          ctx.font = "700 9px Inter, system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = eq.label === "EQH" ? "bottom" : "top";
+          ctx.fillText(eq.label, (x1 + x2) / 2, eq.label === "EQH" ? y - 2 : y + 2);
+        }
+      }
+
+      // Internal & Swing BOS / CHoCH / CHoCH+
+      for (const st of pacData.structures) {
+        if (st.scope === "internal") {
+          if (pacCfg.internalStructure === "None") continue;
+          if (pacCfg.internalStructure === "BOS Only" && st.type !== "BOS") continue;
+          if (pacCfg.internalStructure === "CHoCH Only" && st.type === "BOS") continue;
+        }
+        if (st.scope === "swing" && pacCfg.swingStructure === "None") continue;
+        if (st.endIdx < firstIdx || st.startIdx > lastIdx) continue;
+
+        const x1 = Math.max(0, indexToX(st.startIdx));
+        const x2 = Math.min(plotW, indexToX(st.endIdx));
+        const y = Math.round(priceToY(st.price)) + 0.5;
+        if (y < 8 || y > mainH - 8) continue;
+
+        const col = st.dir === "bull" ? "#089981" : "#f23645";
+        ctx.strokeStyle = col;
+        ctx.lineWidth = st.scope === "swing" ? 1.45 : 1.05;
+        if (st.scope === "internal") ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = col;
+        ctx.font = `${st.scope === "swing" ? "700 10px" : "600 9px"} Inter, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = st.dir === "bull" ? "bottom" : "top";
+        ctx.fillText(st.type, (x1 + x2) / 2, st.dir === "bull" ? y - 2 : y + 2);
+      }
+    }
+
+    // 3l. SuperTrend (ATR Trailing Trend Line + Flip Dots)
+    if (isIndVisible("superTrend") && superTrend && superTrend.values.length) {
+      let i = firstIdx;
+      while (i <= lastIdx) {
+        const dir = superTrend.directions[i];
+        let j = i;
+        while (j + 1 <= lastIdx && superTrend.directions[j + 1] === dir) j++;
+        ctx.beginPath();
+        ctx.strokeStyle = dir === "bull" ? "#10b981" : "#f23645";
+        ctx.lineWidth = 1.8;
+        for (let k = i; k <= j; k++) {
+          const x = indexToX(k);
+          const y = priceToY(superTrend.values[k]);
+          if (k === i) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        i = j + 1;
+      }
+      for (const fl of superTrend.flips) {
+        if (fl.index < firstIdx || fl.index > lastIdx) continue;
+        const x = indexToX(fl.index);
+        const y = priceToY(fl.price);
+        ctx.fillStyle = fl.dir === "bull" ? "#10b981" : "#f23645";
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3m. Volume Bubbles (Vela Order Flow — Large Trades)
+    if (isIndVisible("volumeBubbles") && volumeBubbles.length) {
+      const maxR = Math.max(8, Math.min(34, indicatorSettings.volumeBubbles.maxRadius));
+      for (const b of volumeBubbles) {
+        if (b.index < firstIdx || b.index > lastIdx) continue;
+        const x = indexToX(b.index);
+        const y = priceToY(b.price);
+        if (y < 6 || y > mainH - 6) continue;
+        const r = Math.max(5, 5 + b.intensity * (maxR - 5));
+        ctx.fillStyle = b.buyDominant
+          ? "rgba(8, 153, 129, 0.30)"
+          : "rgba(242, 54, 69, 0.30)";
+        ctx.strokeStyle = b.buyDominant
+          ? "rgba(16, 185, 129, 0.85)"
+          : "rgba(242, 54, 69, 0.85)";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // 3j. Custom Imported TradingView Pine Script® Overlays (plots, hlines, and crossover shapes)
+    for (const { result } of evaluatedPineScripts) {
+      for (const hl of result.hlines) {
+        const y = Math.round(priceToY(hl.price)) + 0.5;
+        if (y < 6 || y > mainH - 6) continue;
+        ctx.strokeStyle = hl.color;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = hl.color;
+        ctx.font = "600 9.5px JetBrains Mono, monospace";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(hl.title, plotW - 6, y - 2);
+      }
+
+      for (const pl of result.plots) {
+        ctx.beginPath();
+        ctx.strokeStyle = pl.color;
+        ctx.lineWidth = pl.lineWidth;
+        let started = false;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const val = pl.values[i];
+          if (val == null || !Number.isFinite(val)) continue;
+          const x = indexToX(i);
+          const y = priceToY(val);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+      }
+
+      for (const sh of result.shapes) {
+        if (sh.index < firstIdx || sh.index > lastIdx) continue;
+        const x = indexToX(sh.index);
+        const y = sh.side === "buy" ? priceToY(sh.price) + 16 : priceToY(sh.price) - 16;
+        if (y < 12 || y > mainH - 12) continue;
+        ctx.fillStyle = sh.color;
+        ctx.font = "700 10px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(sh.label, x, y);
       }
     }
 
@@ -616,22 +1568,85 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       drawLine(bollinger.lower, "rgba(91, 141, 239, 0.55)");
     }
 
-    // 6. EMA 20 / 50 Trend Cloud
+    // 6. Vela Smart Trail Cloud (Dynamic Blue Bullish / Crimson Bearish Trailing Ribbon)
+    if (cell.indicators.smartSignals && indicatorSettings.smartSignals.showSmartTrail && smartTrail.points.length > 1) {
+      const trailPts = smartTrail.points;
+      let segStart = Math.max(firstIdx, 0);
+
+      while (segStart <= lastIdx && segStart < trailPts.length) {
+        const segDir = trailPts[segStart].direction;
+        let segEnd = segStart;
+        while (
+          segEnd + 1 <= lastIdx &&
+          segEnd + 1 < trailPts.length &&
+          trailPts[segEnd + 1].direction === segDir
+        ) {
+          segEnd++;
+        }
+
+        if (segEnd > segStart) {
+          ctx.beginPath();
+          for (let i = segStart; i <= segEnd; i++) {
+            const x = indexToX(i);
+            const y = priceToY(trailPts[i].outer);
+            if (i === segStart) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          for (let i = segEnd; i >= segStart; i--) {
+            ctx.lineTo(indexToX(i), priceToY(trailPts[i].inner));
+          }
+          ctx.closePath();
+          ctx.fillStyle =
+            segDir === "bull" ? "rgba(37, 99, 235, 0.20)" : "rgba(220, 38, 38, 0.20)";
+          ctx.fill();
+
+          // Crisp outer trailing edge line
+          ctx.beginPath();
+          for (let i = segStart; i <= segEnd; i++) {
+            const x = indexToX(i);
+            const y = priceToY(trailPts[i].outer);
+            if (i === segStart) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = segDir === "bull" ? "#3b82f6" : "#ef4444";
+          ctx.lineWidth = 1.45;
+          ctx.stroke();
+
+          // Subtle inner trailing edge line
+          ctx.beginPath();
+          for (let i = segStart; i <= segEnd; i++) {
+            const x = indexToX(i);
+            const y = priceToY(trailPts[i].inner);
+            if (i === segStart) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle =
+            segDir === "bull" ? "rgba(59, 130, 246, 0.32)" : "rgba(239, 68, 68, 0.32)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+        segStart = segEnd + 1;
+      }
+    }
+
+    // 6b. EMA 20 / 50 Trend Cloud
     if (cell.indicators.emaRibbon && ema20.length && ema50.length) {
-      for (let i = Math.max(firstIdx, 1); i <= lastIdx; i++) {
-        const a0 = ema20[i - 1];
-        const b0 = ema50[i - 1];
-        const a1 = ema20[i];
-        const b1 = ema50[i];
-        if (a0 == null || b0 == null || a1 == null || b1 == null) continue;
-        ctx.beginPath();
-        ctx.moveTo(indexToX(i - 1), priceToY(a0));
-        ctx.lineTo(indexToX(i), priceToY(a1));
-        ctx.lineTo(indexToX(i), priceToY(b1));
-        ctx.lineTo(indexToX(i - 1), priceToY(b0));
-        ctx.closePath();
-        ctx.fillStyle = a1 >= b1 ? "rgba(8, 153, 129, 0.09)" : "rgba(242, 54, 69, 0.08)";
-        ctx.fill();
+      if (indicatorSettings.emaRibbon.showCloudFill) {
+        for (let i = Math.max(firstIdx, 1); i <= lastIdx; i++) {
+          const a0 = ema20[i - 1];
+          const b0 = ema50[i - 1];
+          const a1 = ema20[i];
+          const b1 = ema50[i];
+          if (a0 == null || b0 == null || a1 == null || b1 == null) continue;
+          ctx.beginPath();
+          ctx.moveTo(indexToX(i - 1), priceToY(a0));
+          ctx.lineTo(indexToX(i), priceToY(a1));
+          ctx.lineTo(indexToX(i), priceToY(b1));
+          ctx.lineTo(indexToX(i - 1), priceToY(b0));
+          ctx.closePath();
+          ctx.fillStyle = a1 >= b1 ? "rgba(8, 153, 129, 0.09)" : "rgba(242, 54, 69, 0.08)";
+          ctx.fill();
+        }
       }
 
       const drawEMA = (series: (number | null)[], color: string, width: number) => {
@@ -703,7 +1718,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         const yLow = priceToY(c.low);
 
         const isUp = c.close >= c.open;
-        const color = isUp ? palette.up : palette.down;
+        const regime =
+          cell.indicators.smartSignals && indicatorSettings.smartSignals.showCandleColoring
+            ? smartTrail.points[i]?.candleRegime
+            : undefined;
+        const color =
+          regime === "neutral"
+            ? "#7c3aed"
+            : regime === "bull"
+              ? "#18b26b"
+              : regime === "bear"
+                ? "#ef3b47"
+                : isUp
+                  ? palette.up
+                  : palette.down;
 
         ctx.strokeStyle = color;
         ctx.lineWidth = Math.max(1, Math.min(1.5, barWidth * 0.12));
@@ -728,43 +1756,75 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       }
     }
 
-    // 8. Smart Money Signals
-    if (cell.indicators.smartSignals && smartSignals.length) {
-      for (const sig of smartSignals) {
+    // 8. Vela-Style Signals & Overlays (House-Shaped ▲+ / ▲ / ▼+ / ▼ Badges + Subtle × Exit Markers)
+    if (cell.indicators.smartSignals) {
+      // 8a. Subtle contrarian/exhaustion × exit micro-markers
+      if (indicatorSettings.smartSignals.showExitMarkers) for (const mk of smartTrail.exitMarkers) {
+        if (mk.index < firstIdx || mk.index > lastIdx) continue;
+        const x = indexToX(mk.index);
+        const y = mk.side === "top" ? priceToY(mk.price) - 10 : priceToY(mk.price) + 10;
+        if (y < 14 || y > mainH - 14) continue;
+        ctx.save();
+        ctx.strokeStyle = mk.side === "top" ? "#3b82f6" : "#f59e0b";
+        ctx.lineWidth = 1.45;
+        ctx.beginPath();
+        ctx.moveTo(x - 3, y - 3);
+        ctx.lineTo(x + 3, y + 3);
+        ctx.moveTo(x + 3, y - 3);
+        ctx.lineTo(x - 3, y + 3);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 8b. House-shaped Buy (▲ / ▲+) and Sell (▼ / ▼+) badges matching Vela
+      if (indicatorSettings.smartSignals.showBadges) for (const sig of smartSignals) {
         if (sig.index < firstIdx || sig.index > lastIdx) continue;
         const x = indexToX(sig.index);
         const isBuy = sig.type === "buy";
         const baseY = priceToY(sig.price);
-        const y = isBuy ? baseY + 18 : baseY - 18;
-        const label = sig.strong ? (isBuy ? "BULL+" : "BEAR+") : isBuy ? "BULL" : "BEAR";
+        const y = isBuy ? baseY + 20 : baseY - 20;
+        if (y < 18 || y > mainH - 18) continue;
 
-        ctx.font = "700 9px Inter, system-ui, sans-serif";
-        const tw = ctx.measureText(label).width;
-        const pw = tw + 10;
-        const ph = 15;
+        const label = sig.strong ? (isBuy ? "▲+" : "▼+") : isBuy ? "▲" : "▼";
+        const pw = sig.strong ? 26 : 20;
+        const ph = 18;
+        const tip = 5;
+        const r = 3;
 
-        ctx.fillStyle = isBuy ? palette.up : palette.down;
-        ctx.beginPath();
-        ctx.roundRect(x - pw / 2, y - ph / 2, pw, ph, 4);
-        ctx.fill();
-
+        ctx.save();
+        ctx.fillStyle = isBuy ? "#229e5a" : "#d93025";
+        ctx.strokeStyle = isBuy ? "rgba(134, 239, 172, 0.35)" : "rgba(252, 165, 165, 0.35)";
+        ctx.lineWidth = 1;
         ctx.beginPath();
         if (isBuy) {
-          ctx.moveTo(x - 3.5, y - ph / 2);
-          ctx.lineTo(x + 3.5, y - ph / 2);
-          ctx.lineTo(x, y - ph / 2 - 4);
+          // Upward-pointing house/pentagon badge
+          ctx.moveTo(x, y - ph / 2 - tip);
+          ctx.lineTo(x + pw / 2, y - ph / 2 + 1);
+          ctx.lineTo(x + pw / 2, y + ph / 2 - r);
+          ctx.quadraticCurveTo(x + pw / 2, y + ph / 2, x + pw / 2 - r, y + ph / 2);
+          ctx.lineTo(x - pw / 2 + r, y + ph / 2);
+          ctx.quadraticCurveTo(x - pw / 2, y + ph / 2, x - pw / 2, y + ph / 2 - r);
+          ctx.lineTo(x - pw / 2, y - ph / 2 + 1);
         } else {
-          ctx.moveTo(x - 3.5, y + ph / 2);
-          ctx.lineTo(x + 3.5, y + ph / 2);
-          ctx.lineTo(x, y + ph / 2 + 4);
+          // Downward-pointing house/pentagon badge
+          ctx.moveTo(x, y + ph / 2 + tip);
+          ctx.lineTo(x + pw / 2, y + ph / 2 - 1);
+          ctx.lineTo(x + pw / 2, y - ph / 2 + r);
+          ctx.quadraticCurveTo(x + pw / 2, y - ph / 2, x + pw / 2 - r, y - ph / 2);
+          ctx.lineTo(x - pw / 2 + r, y - ph / 2);
+          ctx.quadraticCurveTo(x - pw / 2, y - ph / 2, x - pw / 2, y - ph / 2 + r);
+          ctx.lineTo(x - pw / 2, y + ph / 2 - 1);
         }
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
 
         ctx.fillStyle = "#ffffff";
+        ctx.font = "700 10px Inter, system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(label, x, y + 0.5);
+        ctx.fillText(label, x, y + (isBuy ? 1 : -0.5));
+        ctx.restore();
       }
     }
 
@@ -1069,69 +2129,341 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
     ctx.restore();
 
-    // 11. RSI Sub-pane
-    if (cell.indicators.rsi && rsiH > 0) {
-      const rsiTop = mainH;
+    // 11. Stacked Lower Oscillator Sub-panes (Oscillator Matrix™ [7.2.3], RSI, MACD, CVD)
+    activeLowerPanes.forEach((paneKind, paneIdx) => {
+      const paneTop = mainH + paneIdx * perPaneH;
+      const paneH = perPaneH;
+
+      // Top pane divider
       ctx.strokeStyle = palette.border;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, rsiTop + 0.5);
-      ctx.lineTo(size.width, rsiTop + 0.5);
+      ctx.moveTo(0, paneTop + 0.5);
+      ctx.lineTo(size.width, paneTop + 0.5);
       ctx.stroke();
 
-      const rsiToY = (v: number) => rsiTop + 14 + ((100 - v) / 100) * (rsiH - 22);
-      const y70 = rsiToY(70);
-      const y30 = rsiToY(30);
-      ctx.fillStyle = "rgba(139, 92, 246, 0.07)";
-      ctx.fillRect(0, y70, plotW, y30 - y70);
+      // 11a. LuxAlgo® - Oscillator Matrix™ [7.2.3] (0..100 scale)
+      if (paneKind === "oscillatorMatrix" && oscMatrix && oscMatrix.points.length) {
+        const omCfg = indicatorSettings.oscillatorMatrix;
+        const valToY = (v: number) => paneTop + 16 + ((100 - v) / 100) * (paneH - 24);
+        const y50 = valToY(50);
 
-      ctx.strokeStyle = "rgba(161, 161, 170, 0.25)";
-      ctx.setLineDash([3, 3]);
-      for (const lv of [70, 50, 30]) {
-        const y = rsiToY(lv);
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(plotW, y);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, rsiTop, plotW, rsiH);
-      ctx.clip();
-
-      ctx.beginPath();
-      ctx.strokeStyle = "#a78bfa";
-      ctx.lineWidth = 1.6;
-      let s = false;
-      for (let i = firstIdx; i <= lastIdx; i++) {
-        const val = rsiSeries[i];
-        if (val == null) continue;
-        const x = indexToX(i);
-        const y = rsiToY(val);
-        if (!s) {
-          ctx.moveTo(x, y);
-          s = true;
-        } else {
-          ctx.lineTo(x, y);
+        ctx.strokeStyle = "rgba(161, 161, 170, 0.22)";
+        ctx.setLineDash([3, 3]);
+        for (const lv of [80, 50, 20]) {
+          const y = valToY(lv);
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(plotW, y);
+          ctx.stroke();
         }
+        ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, paneTop, plotW, paneH);
+        ctx.clip();
+
+        // Upper / Lower Confluence ribbons
+        if (omCfg.showConfluence) {
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const pt = oscMatrix.points[i];
+            if (!pt) continue;
+            const x = indexToX(i);
+            const w = Math.max(2, barWidth);
+            if (pt.upperConfluence) {
+              ctx.fillStyle = "rgba(242, 54, 69, 0.24)";
+              ctx.fillRect(x - w / 2, paneTop + 14, w, 6);
+            }
+            if (pt.lowerConfluence) {
+              ctx.fillStyle = "rgba(16, 185, 129, 0.24)";
+              ctx.fillRect(x - w / 2, paneTop + paneH - 12, w, 6);
+            }
+          }
+        }
+
+        // Smart Money Flow cloud centered on 50
+        if (omCfg.showMoneyFlow) {
+          for (let i = Math.max(firstIdx, 1); i <= lastIdx; i++) {
+            const p0 = oscMatrix.points[i - 1];
+            const p1 = oscMatrix.points[i];
+            if (!p0 || !p1) continue;
+            const x0 = indexToX(i - 1);
+            const x1 = indexToX(i);
+            ctx.beginPath();
+            ctx.moveTo(x0, y50);
+            ctx.lineTo(x0, valToY(p0.moneyFlow));
+            ctx.lineTo(x1, valToY(p1.moneyFlow));
+            ctx.lineTo(x1, y50);
+            ctx.closePath();
+            ctx.fillStyle =
+              p1.moneyFlow >= 50 ? "rgba(8, 153, 129, 0.24)" : "rgba(242, 54, 69, 0.24)";
+            ctx.fill();
+          }
+        }
+
+        // HyperWave + Signal line
+        if (omCfg.showHyperWave) {
+          ctx.beginPath();
+          ctx.strokeStyle = "#38bdf8";
+          ctx.lineWidth = 1.65;
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const pt = oscMatrix.points[i];
+            if (!pt) continue;
+            const x = indexToX(i);
+            const y = valToY(pt.hyperWave);
+            if (i === firstIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.strokeStyle = "#f472b6";
+          ctx.lineWidth = 1.15;
+          ctx.setLineDash([3, 2]);
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const pt = oscMatrix.points[i];
+            if (!pt) continue;
+            const x = indexToX(i);
+            const y = valToY(pt.signal);
+            if (i === firstIdx) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // HyperWave Divergences
+        if (omCfg.showDivergences) {
+          for (const dv of oscMatrix.divergences) {
+            if (dv.endIdx < firstIdx || dv.startIdx > lastIdx) continue;
+            ctx.strokeStyle = dv.dir === "bull" ? "#10b981" : "#f23645";
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(indexToX(dv.startIdx), valToY(dv.startVal));
+            ctx.lineTo(indexToX(dv.endIdx), valToY(dv.endVal));
+            ctx.stroke();
+          }
+        }
+
+        // Reversal dots
+        if (omCfg.showReversals) {
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const pt = oscMatrix.points[i];
+            if (!pt || !pt.reversal) continue;
+            ctx.fillStyle = pt.reversal === "bull" ? "#10b981" : "#f23645";
+            ctx.beginPath();
+            ctx.arc(indexToX(i), valToY(pt.hyperWave), 3.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        ctx.restore();
+
+        const lastOm = oscMatrix.points[oscMatrix.points.length - 1];
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(
+          `Oscillator Matrix™ [7.2.3]  HW ${lastOm.hyperWave.toFixed(1)} · SMF ${lastOm.moneyFlow.toFixed(1)}`,
+          10,
+          paneTop + 3
+        );
+        ctx.fillStyle = palette.text;
+        ctx.textBaseline = "middle";
+        ctx.fillText("80", plotW + 8, valToY(80));
+        ctx.fillText("50", plotW + 8, y50);
+        ctx.fillText("20", plotW + 8, valToY(20));
       }
-      ctx.stroke();
-      ctx.restore();
 
-      const lastRsi = rsiSeries[rsiSeries.length - 1] ?? 50;
-      ctx.fillStyle = "#a78bfa";
-      ctx.font = "600 10px JetBrains Mono, monospace";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(`RSI (14)  ${lastRsi.toFixed(1)}`, 10, rsiTop + 4);
+      // 11b. RSI Sub-pane
+      if (paneKind === "rsi") {
+        const rsiToY = (v: number) => paneTop + 14 + ((100 - v) / 100) * (paneH - 22);
+        const y70 = rsiToY(70);
+        const y30 = rsiToY(30);
+        ctx.fillStyle = "rgba(139, 92, 246, 0.07)";
+        ctx.fillRect(0, y70, plotW, y30 - y70);
 
-      ctx.fillStyle = palette.text;
-      ctx.textBaseline = "middle";
-      ctx.fillText("70", plotW + 8, y70);
-      ctx.fillText("30", plotW + 8, y30);
-    }
+        ctx.strokeStyle = "rgba(161, 161, 170, 0.25)";
+        ctx.setLineDash([3, 3]);
+        for (const lv of [70, 50, 30]) {
+          const y = rsiToY(lv);
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(plotW, y);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, paneTop, plotW, paneH);
+        ctx.clip();
+
+        ctx.beginPath();
+        ctx.strokeStyle = "#a78bfa";
+        ctx.lineWidth = 1.6;
+        let s = false;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const val = rsiSeries[i];
+          if (val == null) continue;
+          const x = indexToX(i);
+          const y = rsiToY(val);
+          if (!s) {
+            ctx.moveTo(x, y);
+            s = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        const lastRsi = rsiSeries[rsiSeries.length - 1] ?? 50;
+        ctx.fillStyle = "#a78bfa";
+        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(`RSI (${indicatorSettings.rsi.length})  ${lastRsi.toFixed(1)}`, 10, paneTop + 4);
+
+        ctx.fillStyle = palette.text;
+        ctx.textBaseline = "middle";
+        ctx.fillText("70", plotW + 8, y70);
+        ctx.fillText("30", plotW + 8, y30);
+      }
+
+      // 11c. MACD Sub-pane
+      if (paneKind === "macd" && macdData) {
+        let maxAbs = 1e-6;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const m = macdData.macd[i];
+          const sg = macdData.signal[i];
+          const h = macdData.histogram[i];
+          if (m != null) maxAbs = Math.max(maxAbs, Math.abs(m));
+          if (sg != null) maxAbs = Math.max(maxAbs, Math.abs(sg));
+          if (h != null) maxAbs = Math.max(maxAbs, Math.abs(h));
+        }
+        const yMid = paneTop + 16 + (paneH - 24) / 2;
+        const valToY = (v: number) => yMid - (v / (maxAbs * 1.15)) * ((paneH - 24) / 2);
+
+        ctx.strokeStyle = "rgba(161, 161, 170, 0.25)";
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(0, yMid);
+        ctx.lineTo(plotW, yMid);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, paneTop, plotW, paneH);
+        ctx.clip();
+
+        const bw = Math.max(1.5, barWidth * 0.6);
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const h = macdData.histogram[i];
+          if (h == null) continue;
+          const x = indexToX(i);
+          const y = valToY(h);
+          ctx.fillStyle = h >= 0 ? "rgba(8, 153, 129, 0.52)" : "rgba(242, 54, 69, 0.52)";
+          ctx.fillRect(x - bw / 2, Math.min(y, yMid), bw, Math.max(1, Math.abs(y - yMid)));
+        }
+
+        const drawM = (arr: (number | null)[], col: string) => {
+          ctx.beginPath();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.4;
+          let started = false;
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const v = arr[i];
+            if (v == null) continue;
+            const x = indexToX(i);
+            const y = valToY(v);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else {
+              ctx.lineTo(x, y);
+            }
+          }
+          ctx.stroke();
+        };
+        drawM(macdData.macd, "#38bdf8");
+        drawM(macdData.signal, "#f59e0b");
+        ctx.restore();
+
+        const lastM = macdData.macd[macdData.macd.length - 1] ?? 0;
+        const lastS = macdData.signal[macdData.signal.length - 1] ?? 0;
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(
+          `MACD (${indicatorSettings.macd.fastLength}, ${indicatorSettings.macd.slowLength}, ${indicatorSettings.macd.signalLength})  ${lastM.toFixed(2)} / ${lastS.toFixed(2)}`,
+          10,
+          paneTop + 4
+        );
+        ctx.fillStyle = palette.text;
+        ctx.textBaseline = "middle";
+        ctx.fillText("0.00", plotW + 8, yMid);
+      }
+
+      // 11d. Cumulative Volume Delta (CVD) Sub-pane
+      if (paneKind === "cvd" && cvdData) {
+        let minC = Infinity;
+        let maxC = -Infinity;
+        let maxAbsD = 1;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          if (cvdData.cvd[i] < minC) minC = cvdData.cvd[i];
+          if (cvdData.cvd[i] > maxC) maxC = cvdData.cvd[i];
+          maxAbsD = Math.max(maxAbsD, Math.abs(cvdData.deltas[i]));
+        }
+        const spanC = Math.max(maxC - minC, 1);
+        const cvdToY = (v: number) => paneTop + 18 + ((maxC - v) / spanC) * (paneH - 26);
+        const yZero = paneTop + 18 + (paneH - 26) / 2;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, paneTop, plotW, paneH);
+        ctx.clip();
+
+        // Bar delta histogram
+        const bw = Math.max(1.5, barWidth * 0.58);
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const d = cvdData.deltas[i];
+          const h = (Math.abs(d) / maxAbsD) * ((paneH - 26) * 0.42);
+          const x = indexToX(i);
+          ctx.fillStyle = d >= 0 ? "rgba(8, 153, 129, 0.35)" : "rgba(242, 54, 69, 0.35)";
+          ctx.fillRect(x - bw / 2, d >= 0 ? yZero - h : yZero, bw, Math.max(1, h));
+        }
+
+        // Running CVD line
+        ctx.beginPath();
+        ctx.strokeStyle = "#22d3ee";
+        ctx.lineWidth = 1.6;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const x = indexToX(i);
+          const y = cvdToY(cvdData.cvd[i]);
+          if (i === firstIdx) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        const lastCvd = cvdData.cvd[cvdData.cvd.length - 1] ?? 0;
+        const lastDelta = cvdData.deltas[cvdData.deltas.length - 1] ?? 0;
+        ctx.fillStyle = "#22d3ee";
+        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(
+          `CVD (${indicatorSettings.cvd.anchor})  ${lastCvd >= 0 ? "+" : ""}${lastCvd.toFixed(0)} · Δ ${lastDelta >= 0 ? "+" : ""}${lastDelta.toFixed(0)}`,
+          10,
+          paneTop + 4
+        );
+      }
+    });
 
     // 12. Axis Dividers
     ctx.strokeStyle = palette.border;
@@ -1177,6 +2509,26 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     const badgeH = 34;
     const clampedLiveY = Math.max(badgeH / 2 + 2, Math.min(mainH - badgeH / 2 - 2, liveY));
 
+    // Live Smart Trail Y-axis tag (like Vela's 3710.568 red/blue tag on right price axis)
+    if (
+      cell.indicators.smartSignals &&
+      trendDashboard?.smartTrailPrice != null
+    ) {
+      const stY = priceToY(trendDashboard.smartTrailPrice);
+      if (stY >= 12 && stY <= mainH - 12 && Math.abs(stY - clampedLiveY) >= 26) {
+        const stColor = trendDashboard.smartTrailDir === "bull" ? "#2563eb" : "#dc2626";
+        ctx.fillStyle = stColor;
+        ctx.beginPath();
+        ctx.roundRect(plotW + 1, stY - 9, PRICE_AXIS_WIDTH - 2, 18, [0, 3, 3, 0]);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "600 10.5px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(formatAxisPrice(trendDashboard.smartTrailPrice), plotW + 10, stY + 0.5);
+      }
+    }
+
     // Compact right-axis price tags for Signal Entry / TP1-TP3 / SL (avoiding overlap with live badge)
     if (cell.indicators.tradeLevels && displayedSetup) {
       const axisLevels = [
@@ -1195,30 +2547,30 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         if (Math.abs(ly - clampedLiveY) < 26) continue;
         ctx.fillStyle = lvl.color;
         ctx.beginPath();
-        ctx.roundRect(plotW + 2, ly - 8.5, PRICE_AXIS_WIDTH - 4, 17, 3);
+        ctx.roundRect(plotW + 1, ly - 9, PRICE_AXIS_WIDTH - 2, 18, [0, 3, 3, 0]);
         ctx.fill();
         ctx.fillStyle = "#ffffff";
-        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.font = "600 10.5px JetBrains Mono, monospace";
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        ctx.fillText(formatAxisPrice(lvl.p), plotW + 6, ly + 0.5);
+        ctx.fillText(formatAxisPrice(lvl.p), plotW + 10, ly + 0.5);
       }
     }
 
     ctx.fillStyle = liveColor;
     ctx.beginPath();
-    ctx.roundRect(plotW + 2, clampedLiveY - badgeH / 2, PRICE_AXIS_WIDTH - 4, badgeH, 4);
+    ctx.roundRect(plotW + 1, clampedLiveY - badgeH / 2, PRICE_AXIS_WIDTH - 2, badgeH, [0, 3, 3, 0]);
     ctx.fill();
 
     ctx.fillStyle = "#ffffff";
     ctx.font = "700 11px JetBrains Mono, monospace";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(formatAxisPrice(lastCandle.close), plotW + 7, clampedLiveY - 6);
+    ctx.fillText(formatAxisPrice(lastCandle.close), plotW + 10, clampedLiveY - 6);
 
-    ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
     ctx.font = "600 10px JetBrains Mono, monospace";
-    ctx.fillText(replayMode === "active" ? "REPLAY" : countdownText, plotW + 7, clampedLiveY + 8);
+    ctx.fillText(replayMode === "active" ? "REPLAY" : countdownText, plotW + 10, clampedLiveY + 8);
 
     // Blue Cut-Line Date Pill on Time Axis when selecting Replay start bar
     if (replayMode === "selecting" && replayCutIndex != null && displayCandles[replayCutIndex]) {
@@ -1248,49 +2600,63 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       }
     }
 
-    // 13. Crosshair + Axis Readouts
-    if (hoverPos && hoverPos.x >= 0 && hoverPos.x <= plotW && hoverPos.y >= 0 && hoverPos.y <= totalPlotH) {
-      const snappedIdx = Math.max(0, Math.min(displayCandles.length - 1, geometry.xToIndex(hoverPos.x)));
-      const cx = Math.round(indexToX(snappedIdx)) + 0.5;
-      const cy = Math.round(hoverPos.y) + 0.5;
+    // 13. Crosshair + Axis Readouts (Vela charcoal crosshair pill + pinned horizontal guide when "+" menu open)
+    const activeCrosshairY =
+      axisQuickMenu?.y ??
+      pinnedAxisCrosshair?.y ??
+      (hoverPos && hoverPos.x >= 0 && hoverPos.x <= plotW && hoverPos.y >= 0 && hoverPos.y <= mainH
+        ? hoverPos.y
+        : null);
+
+    if (activeCrosshairY != null && activeCrosshairY >= 0 && activeCrosshairY <= mainH) {
+      const cy = Math.round(activeCrosshairY) + 0.5;
+      const showVertical =
+        hoverPos && hoverPos.x >= 0 && hoverPos.x <= plotW && hoverPos.y >= 0 && hoverPos.y <= totalPlotH;
 
       ctx.strokeStyle = palette.crosshair;
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(cx, 0);
-      ctx.lineTo(cx, totalPlotH);
+      if (showVertical && hoverPos) {
+        const snappedIdx = Math.max(0, Math.min(displayCandles.length - 1, geometry.xToIndex(hoverPos.x)));
+        const cx = Math.round(indexToX(snappedIdx)) + 0.5;
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, totalPlotH);
+      }
       ctx.moveTo(0, cy);
       ctx.lineTo(plotW, cy);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (hoverPos.y <= mainH) {
-        const hoverPrice = geometry.yToPrice(hoverPos.y);
-        ctx.fillStyle = palette.axisTagBg;
-        ctx.beginPath();
-        ctx.roundRect(plotW + 2, cy - 10, PRICE_AXIS_WIDTH - 4, 20, 4);
-        ctx.fill();
-        ctx.fillStyle = palette.axisTagText;
-        ctx.font = "600 11px JetBrains Mono, monospace";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(formatAxisPrice(hoverPrice), plotW + 7, cy + 0.5);
-      }
+      const hoverPrice =
+        axisQuickMenu?.price ?? pinnedAxisCrosshair?.price ?? geometry.yToPrice(activeCrosshairY);
+      ctx.fillStyle = isLight ? "#27272e" : "#444750";
+      ctx.beginPath();
+      ctx.roundRect(plotW + 1, cy - 10, PRICE_AXIS_WIDTH - 2, 20, [0, 3, 3, 0]);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "600 11px JetBrains Mono, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(formatAxisPrice(hoverPrice), plotW + 10, cy + 0.5);
 
-      const hc = displayCandles[snappedIdx];
-      if (hc) {
-        const tLabel = formatAxisTime(hc.time, cell.timeframe);
-        const tw = 56;
-        ctx.fillStyle = palette.axisTagBg;
-        ctx.beginPath();
-        ctx.roundRect(Math.max(2, Math.min(plotW - tw, cx - tw / 2)), totalPlotH + 3, tw, 20, 4);
-        ctx.fill();
-        ctx.fillStyle = palette.axisTagText;
-        ctx.font = "600 10.5px JetBrains Mono, monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(tLabel, Math.max(2 + tw / 2, Math.min(plotW - tw / 2, cx)), totalPlotH + 13.5);
+      if (showVertical && hoverPos) {
+        const snappedIdx = Math.max(0, Math.min(displayCandles.length - 1, geometry.xToIndex(hoverPos.x)));
+        const cx = Math.round(indexToX(snappedIdx)) + 0.5;
+        const hc = displayCandles[snappedIdx];
+        if (hc) {
+          const tLabel = formatAxisTime(hc.time, cell.timeframe);
+          const tw = 58;
+          ctx.fillStyle = isLight ? "#27272e" : "#444750";
+          ctx.beginPath();
+          ctx.roundRect(Math.max(2, Math.min(plotW - tw, cx - tw / 2)), totalPlotH + 3, tw, 20, 3);
+          ctx.fill();
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "600 10.5px JetBrains Mono, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tLabel, Math.max(2 + tw / 2, Math.min(plotW - tw / 2, cx)), totalPlotH + 13.5);
+        }
       }
     }
 
@@ -1307,9 +2673,28 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     ema50,
     bollinger,
     smartSignals,
+    smartTrail,
+    trendDashboard,
     displayedSetup,
     orderBlocks,
     rsiSeries,
+    msFibQuarters,
+    nyOpens,
+    chochSweeps,
+    vwapSeries,
+    sma200Series,
+    donchian,
+    autoFvgs,
+    pivotLevels,
+    pacData,
+    oscMatrix,
+    superTrend,
+    macdData,
+    cvdData,
+    volumeBubbles,
+    evaluatedPineScripts,
+    indicatorSettings,
+    cell.hiddenIndicators,
     market,
     hideDrawings,
     draftStart,
@@ -1326,12 +2711,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     replayMode,
     replayCutIndex,
     replayPosition,
+    axisQuickMenu,
+    pinnedAxisCrosshair,
   ]);
 
-  const getPointFromEvent = (e: React.MouseEvent<HTMLCanvasElement>): DrawingPoint => {
+  const getPointFromClient = (clientX: number, clientY: number): DrawingPoint => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const x = Math.max(0, Math.min(geometry.plotW, clientX - rect.left));
+    const y = Math.max(0, Math.min(geometry.mainH, clientY - rect.top));
     const idx = Math.max(0, Math.min(candles.length - 1, geometry.xToIndex(x)));
     let price = geometry.yToPrice(y);
 
@@ -1343,6 +2730,68 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       );
     }
     return { index: idx, price };
+  };
+
+  const getPointFromEvent = (e: React.MouseEvent<HTMLCanvasElement>): DrawingPoint =>
+    getPointFromClient(e.clientX, e.clientY);
+
+  const commitOneClickTool = (
+    tool: Exclude<DrawingTool, "cursor" | "magnifier">,
+    pt: DrawingPoint
+  ) => {
+    const def = DRAWING_TOOL_MAP[tool];
+    const defaultText =
+      tool === "text" ||
+      tool === "note" ||
+      tool === "comment" ||
+      tool === "signpost" ||
+      tool === "journal_note" ||
+      tool === "journal_trade"
+        ? `${def?.label ?? tool} @ ${formatPrice(pt.price, market.decimals)}`
+        : undefined;
+    const created = buildNewDrawing(tool, [pt], defaultText);
+    onAddDrawing(created);
+    onSelectDrawing(created.id);
+    onToolComplete(tool);
+  };
+
+  const commitTwoClickTool = (
+    tool: Exclude<DrawingTool, "cursor">,
+    p1: DrawingPoint,
+    p2: DrawingPoint
+  ) => {
+    if (tool === "magnifier") {
+      const span = Math.max(18, Math.abs(p2.index - p1.index));
+      const maxIdx = Math.max(p2.index, p1.index);
+      setVisibleCount(Math.min(220, span + 6));
+      setRightOffset(Math.max(-candles.length + 20, maxIdx - (candles.length - 1) + 3));
+      setDraftStart(null);
+      onToolComplete("magnifier");
+      return;
+    }
+
+    const defaultLabel =
+      tool === "callout" || tool === "price_note"
+        ? formatPrice(p1.price, market.decimals)
+        : undefined;
+
+    // For Long/Short Position, initialize 3rd independent Stop Loss handle (default ~1.31 R:R like Vela)
+    let pts: DrawingPoint[] = [p1, p2];
+    if (tool === "long_short") {
+      const entry = p1.price;
+      const isLong = p2.price >= entry;
+      const minDelta = Math.max(market.volatility * 0.35, entry * 0.0006);
+      const tp = isLong ? Math.max(entry + minDelta, p2.price) : Math.min(entry - minDelta, p2.price);
+      const rewardDist = Math.abs(tp - entry);
+      const sl = isLong ? entry - rewardDist * 0.763 : entry + rewardDist * 0.763;
+      pts = [p1, { index: p2.index, price: tp }, { index: p2.index, price: sl }];
+    }
+
+    const created = buildNewDrawing(tool, pts, defaultLabel);
+    onAddDrawing(created);
+    onSelectDrawing(created.id);
+    setDraftStart(null);
+    onToolComplete(tool);
   };
 
   const buildNewDrawing = (
@@ -1368,18 +2817,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     onActivate();
+    if (axisQuickMenu) setAxisQuickMenu(null);
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
-    // 1. Right Price Axis drag -> vertical zoom/scale up & down
+    // 1. Right Price Axis drag -> smooth vertical scale up & down (tracked globally on window)
     if (x > geometry.plotW && y <= geometry.mainH) {
       setActiveDragMode("priceAxis");
       dragStartRef.current = {
         x: e.clientX,
         y: e.clientY,
         startOffset: rightOffset,
+        startVisibleCount: visibleCount,
         startYScale: yScaleFactor,
         startYPan: yPanPrice,
         pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
@@ -1387,13 +2838,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       return;
     }
 
-    // 2. Bottom Date/Time Axis drag -> scroll left & right
+    // 2. Bottom Date/Time Axis drag -> smooth horizontal zoom (tracked globally on window, like Vela/TV)
     if (y > geometry.totalPlotH && x <= geometry.plotW) {
       setActiveDragMode("timeAxis");
       dragStartRef.current = {
         x: e.clientX,
         y: e.clientY,
         startOffset: rightOffset,
+        startVisibleCount: visibleCount,
         startYScale: yScaleFactor,
         startYPan: yPanPrice,
         pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
@@ -1425,45 +2877,24 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
       // 1-click tools
       if (def?.clicks === 1 && activeTool !== "magnifier") {
-        const defaultText =
-          activeTool === "text" ||
-          activeTool === "note" ||
-          activeTool === "comment" ||
-          activeTool === "signpost" ||
-          activeTool === "journal_note" ||
-          activeTool === "journal_trade"
-            ? `${def.label} @ ${formatPrice(pt.price, market.decimals)}`
-            : undefined;
-        const created = buildNewDrawing(activeTool, [pt], defaultText);
-        onAddDrawing(created);
-        onSelectDrawing(created.id);
-        onToolComplete(activeTool);
+        commitOneClickTool(activeTool, pt);
         return;
       }
 
-      // 2-click tools
+      // 2-click tools (supports BOTH click-click AND smooth press-drag-release!)
       if (!draftStart) {
         setDraftStart(pt);
+        dragStartRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          startOffset: rightOffset,
+          startVisibleCount: visibleCount,
+          startYScale: yScaleFactor,
+          startYPan: yPanPrice,
+          pricePerPx: 1,
+        };
       } else {
-        if (activeTool === "magnifier") {
-          const span = Math.max(18, Math.abs(pt.index - draftStart.index));
-          const maxIdx = Math.max(pt.index, draftStart.index);
-          setVisibleCount(Math.min(220, span + 6));
-          setRightOffset(Math.max(-candles.length + 20, maxIdx - (candles.length - 1) + 3));
-          setDraftStart(null);
-          onToolComplete("magnifier");
-          return;
-        }
-
-        const defaultLabel =
-          activeTool === "callout" || activeTool === "price_note"
-            ? formatPrice(draftStart.price, market.decimals)
-            : undefined;
-        const created = buildNewDrawing(activeTool, [draftStart, pt], defaultLabel);
-        onAddDrawing(created);
-        onSelectDrawing(created.id);
-        setDraftStart(null);
-        onToolComplete(activeTool);
+        commitTwoClickTool(activeTool, draftStart, pt);
       }
       return;
     }
@@ -1522,6 +2953,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       x: e.clientX,
       y: e.clientY,
       startOffset: rightOffset,
+      startVisibleCount: visibleCount,
       startYScale: yScaleFactor,
       startYPan: yPanPrice,
       pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
@@ -1560,23 +2992,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       return;
     }
 
-    // Right Price Axis drag (scroll/zoom price up & down)
-    if (activeDragMode === "priceAxis") {
-      const dy = e.clientY - dragStartRef.current.y;
-      const factor = Math.exp(dy * 0.006);
-      setYScaleFactor(Math.max(0.25, Math.min(6, dragStartRef.current.startYScale * factor)));
-      return;
-    }
-
-    // Bottom Date Axis drag (scroll timeline left & right)
-    if (activeDragMode === "timeAxis") {
-      const dx = e.clientX - dragStartRef.current.x;
-      const barsMoved = dx / Math.max(geometry.barWidth, 2);
-      const next = Math.max(
-        -candles.length + 20,
-        Math.min(40, dragStartRef.current.startOffset - barsMoved)
-      );
-      setRightOffset(next);
+    // Right Price Axis & Bottom Date Axis drags are handled via window listeners for smooth out-of-bounds drag
+    if (activeDragMode === "priceAxis" || activeDragMode === "timeAxis") {
       return;
     }
 
@@ -1635,7 +3052,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
   };
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (
       activeDragMode === "brush" &&
       (activeTool === "brush" || activeTool === "highlighter") &&
@@ -1646,6 +3063,15 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       onSelectDrawing(created.id);
       setFreehandPoints([]);
       onToolComplete(activeTool);
+    }
+
+    // Smooth press-drag-release for 2-point tools (Trend Line, Fib, FVG, Rectangle, Long/Short, etc.)
+    if (draftStart && activeTool !== "cursor" && !activeDragMode) {
+      const dragDist = Math.hypot(e.clientX - dragStartRef.current.x, e.clientY - dragStartRef.current.y);
+      if (dragDist >= 14) {
+        const endPt = getPointFromClient(e.clientX, e.clientY);
+        commitTwoClickTool(activeTool, draftStart, endPt);
+      }
     }
 
     if (drawingDragRef.current) {
@@ -1701,20 +3127,90 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     setYPanPrice(0);
   };
 
+  const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) {
+      handleResetView();
+      return;
+    }
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (x > geometry.plotW && y <= geometry.mainH) {
+      // Double-click right price axis -> auto-fit vertical price scale only
+      setYScaleFactor(1);
+      setYPanPrice(0);
+      return;
+    }
+    if (y > geometry.totalPlotH && x <= geometry.plotW) {
+      // Double-click bottom time axis -> reset horizontal zoom & snap to latest bar
+      const compact = size.width > 0 && size.width < 520;
+      setVisibleCount(compact ? 48 : 96);
+      setRightOffset(compact ? 4 : 8);
+      return;
+    }
+    handleResetView();
+  };
+
+  const handleZoomStep = (direction: "in" | "out") => {
+    const factor = direction === "in" ? 0.8 : 1.25;
+    setVisibleCount((prev) => Math.max(16, Math.min(260, Math.round(prev * factor))));
+  };
+
+  const handleScrollBars = (direction: "left" | "right") => {
+    const step = Math.max(4, Math.round(visibleCount * 0.16));
+    setRightOffset((prev) =>
+      Math.max(
+        -candles.length + 20,
+        Math.min(40, prev + (direction === "left" ? -step : step))
+      )
+    );
+  };
+
+  const handleJumpToLatest = () => {
+    const compact = size.width > 0 && size.width < 520;
+    setRightOffset(compact ? 4 : 8);
+    setYScaleFactor(1);
+    setYPanPrice(0);
+  };
+
   const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
     onActivate();
+    if (inertiaRafRef.current != null) {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
+    const now = performance.now();
 
     if (e.touches.length === 2) {
+      // 2-finger pinch/pan ALWAYS works even when a drawing tool is active (iPad/iPhone native UX)
+      if (axisQuickMenu) setAxisQuickMenu(null);
+      if (touchStateRef.current?.mode === "brush") {
+        setFreehandPoints([]);
+        freehandPointsRef.current = [];
+      }
+      if (touchStateRef.current?.mode === "draw2pt") {
+        setDraftStart(null);
+      }
+      drawingDragRef.current = null;
       const t1 = e.touches[0];
       const t2 = e.touches[1];
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
       const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
       touchStateRef.current = {
         mode: "pinch",
-        startX: (t1.clientX + t2.clientX) / 2,
-        startY: (t1.clientY + t2.clientY) / 2,
+        startX: midX,
+        startY: midY,
+        lastX: midX,
+        lastY: midY,
+        lastTime: now,
+        startTime: now,
+        vxBarsPerMs: 0,
+        moved: true,
         startOffset: rightOffset,
+        startYScale: yScaleFactor,
         startYPan: yPanPrice,
         pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
         startPinchDist: Math.max(10, dist),
@@ -1728,6 +3224,60 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       const x = t.clientX - rect.left;
       const y = t.clientY - rect.top;
 
+      if (axisQuickMenu) {
+        setAxisQuickMenu(null);
+        setPinnedAxisCrosshair(null);
+      }
+
+      // 1. Touch on Right Price Axis -> smooth vertical drag-to-scale (forgiving 10px left hit padding)
+      if (x >= geometry.plotW - 10 && y <= geometry.mainH) {
+        setHoverZone("priceAxis");
+        setActiveDragMode("priceAxis");
+        touchStateRef.current = {
+          mode: "priceAxis",
+          startX: t.clientX,
+          startY: t.clientY,
+          lastX: t.clientX,
+          lastY: t.clientY,
+          lastTime: now,
+          startTime: now,
+          vxBarsPerMs: 0,
+          moved: false,
+          startOffset: rightOffset,
+          startYScale: yScaleFactor,
+          startYPan: yPanPrice,
+          pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
+          startPinchDist: 0,
+          startVisibleCount: visibleCount,
+        };
+        return;
+      }
+
+      // 2. Touch on Bottom Time Axis -> smooth horizontal drag-to-zoom
+      if (y >= geometry.totalPlotH - 6 && x <= geometry.plotW) {
+        setHoverZone("timeAxis");
+        setActiveDragMode("timeAxis");
+        touchStateRef.current = {
+          mode: "timeAxis",
+          startX: t.clientX,
+          startY: t.clientY,
+          lastX: t.clientX,
+          lastY: t.clientY,
+          lastTime: now,
+          startTime: now,
+          vxBarsPerMs: 0,
+          moved: false,
+          startOffset: rightOffset,
+          startYScale: yScaleFactor,
+          startYPan: yPanPrice,
+          pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
+          startPinchDist: 0,
+          startVisibleCount: visibleCount,
+        };
+        return;
+      }
+
+      // 3. Replay cut-line selection mode
       if (replayMode === "selecting" && onChangeReplayCutIndex && x <= geometry.plotW && y <= geometry.mainH) {
         const idx = Math.max(1, Math.min(candles.length - 2, geometry.xToIndex(x)));
         onChangeReplayCutIndex(idx);
@@ -1735,7 +3285,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           mode: "replayCut",
           startX: t.clientX,
           startY: t.clientY,
+          lastX: t.clientX,
+          lastY: t.clientY,
+          lastTime: now,
+          startTime: now,
+          vxBarsPerMs: 0,
+          moved: true,
           startOffset: rightOffset,
+          startYScale: yScaleFactor,
           startYPan: yPanPrice,
           pricePerPx: 1,
           startPinchDist: 0,
@@ -1744,11 +3301,209 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         return;
       }
 
+      // 4. Active Drawing Tool on Main Chart Plot (ALL 46 tools: freehand, 1-tap, and 2-point drag OR 2-tap)
+      if (activeTool !== "cursor" && x <= geometry.plotW && y <= geometry.mainH) {
+        const pt = getPointFromClient(t.clientX, t.clientY);
+        const def = DRAWING_TOOL_MAP[activeTool];
+        setPinnedAxisCrosshair(null);
+
+        // 4a. Freehand Brush / Highlighter
+        if (def?.clicks === 0) {
+          freehandPointsRef.current = [pt];
+          setFreehandPoints([pt]);
+          setHoverPos({ x, y });
+          setActiveDragMode("brush");
+          touchStateRef.current = {
+            mode: "brush",
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastY: t.clientY,
+            lastTime: now,
+            startTime: now,
+            vxBarsPerMs: 0,
+            moved: true,
+            startOffset: rightOffset,
+            startYScale: yScaleFactor,
+            startYPan: yPanPrice,
+            pricePerPx: 1,
+            startPinchDist: 0,
+            startVisibleCount: visibleCount,
+            startPoint: pt,
+          };
+          return;
+        }
+
+        // 4b. 1-click tools (Horizontal Line, Vertical Line, Text, Note, Price Label, Flag, Arrows, Anchored VWAP, etc.)
+        if (def?.clicks === 1 && activeTool !== "magnifier") {
+          setHoverPos({ x, y });
+          touchStateRef.current = {
+            mode: "tapPlace",
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastY: t.clientY,
+            lastTime: now,
+            startTime: now,
+            vxBarsPerMs: 0,
+            moved: false,
+            startOffset: rightOffset,
+            startYScale: yScaleFactor,
+            startYPan: yPanPrice,
+            pricePerPx: 1,
+            startPinchDist: 0,
+            startVisibleCount: visibleCount,
+            startPoint: pt,
+          };
+          return;
+        }
+
+        // 4c. 2-click tools (Trend Line, Fib, FVG, Order Block, Long/Short, Rectangle, Channel, Pitchfork, Measure, etc.)
+        if (!draftStart) {
+          // Point 1: user can either drag smoothly to Point 2 and release, OR tap Point 1 then tap Point 2
+          setDraftStart(pt);
+          setHoverPos({ x, y });
+          touchStateRef.current = {
+            mode: "draw2pt",
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastY: t.clientY,
+            lastTime: now,
+            startTime: now,
+            vxBarsPerMs: 0,
+            moved: false,
+            startOffset: rightOffset,
+            startYScale: yScaleFactor,
+            startYPan: yPanPrice,
+            pricePerPx: 1,
+            startPinchDist: 0,
+            startVisibleCount: visibleCount,
+            startPoint: pt,
+          };
+          return;
+        } else {
+          // Point 2 (after Point 1 tap): drag to fine-tune preview and lift to commit!
+          setHoverPos({ x, y });
+          touchStateRef.current = {
+            mode: "draw2ptSecond",
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastY: t.clientY,
+            lastTime: now,
+            startTime: now,
+            vxBarsPerMs: 0,
+            moved: false,
+            startOffset: rightOffset,
+            startYScale: yScaleFactor,
+            startYPan: yPanPrice,
+            pricePerPx: 1,
+            startPinchDist: 0,
+            startVisibleCount: visibleCount,
+            startPoint: pt,
+          };
+          return;
+        }
+      }
+
+      // 5. Cursor Mode: Touch-friendly handle resize or body move on existing drawings (forgiving touch radius)
+      if (activeTool === "cursor" && !hideDrawings && x <= geometry.plotW && y <= geometry.mainH) {
+        const hitHelpers = { ...geometry, candles };
+
+        // 5a. Grab handle of currently selected drawing (23px touch radius)
+        if (selectedDrawing) {
+          const handleIdx = hitTestDrawingHandle(selectedDrawing, x, y, hitHelpers, 14);
+          if (handleIdx !== -1) {
+            const pt = getPointFromClient(t.clientX, t.clientY);
+            drawingDragRef.current = {
+              id: selectedDrawing.id,
+              mode: "handle",
+              handleIdx,
+              startPoint: pt,
+              origPoints: selectedDrawing.points.map((p) => ({ ...p })),
+              lastPoints: selectedDrawing.points.map((p) => ({ ...p })),
+              moved: false,
+            };
+            touchStateRef.current = {
+              mode: "drawingDrag",
+              startX: t.clientX,
+              startY: t.clientY,
+              lastX: t.clientX,
+              lastY: t.clientY,
+              lastTime: now,
+              startTime: now,
+              vxBarsPerMs: 0,
+              moved: false,
+              startOffset: rightOffset,
+              startYScale: yScaleFactor,
+              startYPan: yPanPrice,
+              pricePerPx: 1,
+              startPinchDist: 0,
+              startVisibleCount: visibleCount,
+            };
+            return;
+          }
+        }
+
+        // 5b. Touch an existing drawing body (topmost first, +12px forgiving touch radius)
+        for (let i = cell.drawings.length - 1; i >= 0; i--) {
+          const d = cell.drawings[i];
+          if (hitTestDrawing(d, x, y, hitHelpers, 12)) {
+            onSelectDrawing(d.id);
+            setPinnedAxisCrosshair(null);
+            if (!d.locked) {
+              const pt = getPointFromClient(t.clientX, t.clientY);
+              drawingDragRef.current = {
+                id: d.id,
+                mode: "move",
+                handleIdx: -1,
+                startPoint: pt,
+                origPoints: d.points.map((p) => ({ ...p })),
+                lastPoints: d.points.map((p) => ({ ...p })),
+                moved: false,
+              };
+            }
+            touchStateRef.current = {
+              mode: "drawingDrag",
+              startX: t.clientX,
+              startY: t.clientY,
+              lastX: t.clientX,
+              lastY: t.clientY,
+              lastTime: now,
+              startTime: now,
+              vxBarsPerMs: 0,
+              moved: false,
+              startOffset: rightOffset,
+              startYScale: yScaleFactor,
+              startYPan: yPanPrice,
+              pricePerPx: 1,
+              startPinchDist: 0,
+              startVisibleCount: visibleCount,
+            };
+            return;
+          }
+        }
+
+        // Tapping empty chart when a drawing is selected -> deselect cleanly
+        if (selectedDrawingId) {
+          onSelectDrawing(null);
+        }
+      }
+
+      // 6. Main Chart Plot -> 1-finger pan (with momentum) or tap-to-inspect crosshair + [+] button
       touchStateRef.current = {
         mode: "pan",
         startX: t.clientX,
         startY: t.clientY,
+        lastX: t.clientX,
+        lastY: t.clientY,
+        lastTime: now,
+        startTime: now,
+        vxBarsPerMs: 0,
+        moved: false,
         startOffset: rightOffset,
+        startYScale: yScaleFactor,
         startYPan: yPanPrice,
         pricePerPx: (geometry.yMax - geometry.yMin) / Math.max(geometry.mainH, 1),
         startPinchDist: 0,
@@ -1760,18 +3515,116 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
     const st = touchStateRef.current;
     if (!st) return;
+    const now = performance.now();
 
     if (st.mode === "pinch" && e.touches.length === 2) {
       const t1 = e.touches[0];
       const t2 = e.touches[1];
+      const midX = (t1.clientX + t2.clientX) / 2;
       const dist = Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
       const scale = st.startPinchDist / dist;
-      setVisibleCount(Math.max(16, Math.min(240, Math.round(st.startVisibleCount * scale))));
+      const nextVis = Math.max(16, Math.min(260, Math.round(st.startVisibleCount * scale)));
+      setVisibleCount(nextVis);
+      const dxMid = midX - st.startX;
+      const barsShift = dxMid / Math.max(geometry.barWidth, 2);
+      setRightOffset(Math.max(-candles.length + 14, Math.min(35, st.startOffset - barsShift)));
       return;
     }
 
     if (e.touches.length === 1) {
       const t = e.touches[0];
+      const dxTotal = t.clientX - st.startX;
+      const dyTotal = t.clientY - st.startY;
+      if (Math.hypot(dxTotal, dyTotal) > 6) {
+        st.moved = true;
+      }
+
+      if (st.mode === "priceAxis") {
+        // Dragging vertically on right price axis smoothly scales candle height
+        const factor = Math.exp(dyTotal * 0.0065);
+        setYScaleFactor(Math.max(0.18, Math.min(7, st.startYScale * factor)));
+        return;
+      }
+
+      if (st.mode === "timeAxis") {
+        // Dragging horizontally on bottom time axis smoothly zooms candle spacing
+        const zoomFactor = Math.exp(-dxTotal * 0.0055);
+        setVisibleCount(Math.max(16, Math.min(260, Math.round(st.startVisibleCount * zoomFactor))));
+        return;
+      }
+
+      if (st.mode === "brush" && (activeTool === "brush" || activeTool === "highlighter")) {
+        // Filter micro-jitter (< 2.5px) for silky smooth freehand curves on touch
+        if (Math.hypot(t.clientX - st.lastX, t.clientY - st.lastY) >= 2.5) {
+          const pt = getPointFromClient(t.clientX, t.clientY);
+          st.lastX = t.clientX;
+          st.lastY = t.clientY;
+          freehandPointsRef.current = [...freehandPointsRef.current, pt];
+          setFreehandPoints(freehandPointsRef.current);
+          const rect = canvasRef.current?.getBoundingClientRect();
+          if (rect) {
+            setHoverPos({
+              x: Math.max(0, Math.min(geometry.plotW, t.clientX - rect.left)),
+              y: Math.max(0, Math.min(geometry.mainH, t.clientY - rect.top)),
+            });
+          }
+        }
+        return;
+      }
+
+      if (st.mode === "tapPlace") {
+        // Allow slight finger micro-shift before lifting to position accurately
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (rect) {
+          setHoverPos({
+            x: Math.max(0, Math.min(geometry.plotW, t.clientX - rect.left)),
+            y: Math.max(0, Math.min(geometry.mainH, t.clientY - rect.top)),
+          });
+        }
+        st.lastX = t.clientX;
+        st.lastY = t.clientY;
+        return;
+      }
+
+      if (st.mode === "draw2pt" || st.mode === "draw2ptSecond") {
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (rect) {
+          setHoverPos({
+            x: Math.max(0, Math.min(geometry.plotW, t.clientX - rect.left)),
+            y: Math.max(0, Math.min(geometry.mainH, t.clientY - rect.top)),
+          });
+        }
+        st.lastX = t.clientX;
+        st.lastY = t.clientY;
+        return;
+      }
+
+      if (st.mode === "drawingDrag" && drawingDragRef.current) {
+        const drag = drawingDragRef.current;
+        const curPt = getPointFromClient(t.clientX, t.clientY);
+        const dIdx = curPt.index - drag.startPoint.index;
+        const dPrice = curPt.price - drag.startPoint.price;
+
+        let nextPoints: DrawingPoint[];
+        if (drag.mode === "handle") {
+          nextPoints = drag.origPoints.map((p, i) =>
+            i === drag.handleIdx ? { index: curPt.index, price: curPt.price } : { ...p }
+          );
+        } else {
+          nextPoints = drag.origPoints.map((p) => ({
+            index: Math.max(0, Math.min(candles.length - 1, p.index + dIdx)),
+            price: p.price + dPrice,
+          }));
+        }
+
+        drag.lastPoints = nextPoints;
+        drag.moved = drag.moved || dIdx !== 0 || Math.abs(dPrice) > 1e-6;
+        onUpdateDrawing(drag.id, { points: nextPoints }, false);
+        st.lastX = t.clientX;
+        st.lastY = t.clientY;
+        return;
+      }
+
       if (st.mode === "replayCut" && replayMode === "selecting" && onChangeReplayCutIndex) {
         const rect = canvasRef.current?.getBoundingClientRect();
         if (rect) {
@@ -1781,22 +3634,154 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         }
         return;
       }
-      if (st.mode === "pan") {
-        const dx = t.clientX - st.startX;
-        const dy = t.clientY - st.startY;
-        const barsMoved = dx / Math.max(geometry.barWidth, 2);
+
+      if (st.mode === "pan" && st.moved) {
+        if (pinnedAxisCrosshair) setPinnedAxisCrosshair(null);
+        const dt = Math.max(8, now - st.lastTime);
+        const stepBars = -(t.clientX - st.lastX) / Math.max(geometry.barWidth, 2);
+        st.vxBarsPerMs = st.vxBarsPerMs * 0.4 + (stepBars / dt) * 0.6;
+        st.lastX = t.clientX;
+        st.lastY = t.clientY;
+        st.lastTime = now;
+
+        const barsMoved = dxTotal / Math.max(geometry.barWidth, 2);
         const next = Math.max(
           -candles.length + 14,
-          Math.min(30, st.startOffset - barsMoved)
+          Math.min(35, st.startOffset - barsMoved)
         );
         setRightOffset(next);
-        setYPanPrice(st.startYPan + dy * st.pricePerPx);
+        setYPanPrice(st.startYPan + dyTotal * st.pricePerPx);
       }
     }
   };
 
   const handleTouchEnd = () => {
+    const st = touchStateRef.current;
     touchStateRef.current = null;
+    setActiveDragMode(null);
+    setHoverZone("plot");
+    if (!st) return;
+
+    // 1. Freehand Brush / Highlighter commit
+    if (st.mode === "brush" && (activeTool === "brush" || activeTool === "highlighter")) {
+      const pts = freehandPointsRef.current;
+      if (pts.length > 1) {
+        const created = buildNewDrawing(activeTool, pts);
+        onAddDrawing(created);
+        onSelectDrawing(created.id);
+        onToolComplete(activeTool);
+      }
+      freehandPointsRef.current = [];
+      setFreehandPoints([]);
+      setHoverPos(null);
+      return;
+    }
+
+    // 2. 1-tap drawing tool commit
+    if (st.mode === "tapPlace" && activeTool !== "cursor" && activeTool !== "magnifier") {
+      const pt = getPointFromClient(st.lastX, st.lastY);
+      commitOneClickTool(activeTool, pt);
+      setHoverPos(null);
+      return;
+    }
+
+    // 3. 2-point drawing tool (1st touch: drag-and-release commits immediately; short tap locks Point 1 for 2nd tap)
+    if (st.mode === "draw2pt" && activeTool !== "cursor") {
+      const dragDist = Math.hypot(st.lastX - st.startX, st.lastY - st.startY);
+      if (dragDist >= 14 && st.startPoint) {
+        const endPt = getPointFromClient(st.lastX, st.lastY);
+        commitTwoClickTool(activeTool, st.startPoint, endPt);
+        setHoverPos(null);
+      }
+      return;
+    }
+
+    // 4. 2-point drawing tool (2nd touch: lifts to commit Point 2 cleanly)
+    if (st.mode === "draw2ptSecond" && activeTool !== "cursor" && draftStart) {
+      const endPt = getPointFromClient(st.lastX, st.lastY);
+      commitTwoClickTool(activeTool, draftStart, endPt);
+      setHoverPos(null);
+      return;
+    }
+
+    // 5. Commit moving/resizing an existing drawing via touch
+    if (st.mode === "drawingDrag") {
+      if (drawingDragRef.current) {
+        const drag = drawingDragRef.current;
+        if (drag.moved) {
+          onCommitDrawingMove(drag.id, drag.origPoints, drag.lastPoints);
+        }
+        drawingDragRef.current = null;
+      }
+      return;
+    }
+
+    const now = performance.now();
+    const isShortTap = !st.moved && now - st.startTime < 300;
+
+    if (isShortTap) {
+      const tapZone: "plot" | "priceAxis" | "timeAxis" =
+        st.mode === "priceAxis" ? "priceAxis" : st.mode === "timeAxis" ? "timeAxis" : "plot";
+      const prevTap = lastTapRef.current;
+      const isDoubleTap = prevTap != null && prevTap.zone === tapZone && now - prevTap.time < 320;
+      lastTapRef.current = isDoubleTap ? null : { time: now, zone: tapZone };
+
+      if (isDoubleTap) {
+        if (tapZone === "priceAxis") {
+          setYScaleFactor(1);
+          setYPanPrice(0);
+        } else if (tapZone === "timeAxis") {
+          const compact = size.width > 0 && size.width < 520;
+          setVisibleCount(compact ? 48 : 96);
+          setRightOffset(compact ? 4 : 8);
+        } else {
+          handleResetView();
+        }
+        setPinnedAxisCrosshair(null);
+        setHoverPos(null);
+        return;
+      }
+
+      // Single clean tap on chart plot -> toggle/place Vela crosshair + [ + | price ] quick button
+      if (tapZone === "plot") {
+        const rect = canvasRef.current?.getBoundingClientRect();
+        if (rect) {
+          const x = st.startX - rect.left;
+          const y = st.startY - rect.top;
+          if (x >= 0 && x <= geometry.plotW && y >= 14 && y <= geometry.mainH - 14) {
+            if (pinnedAxisCrosshair && Math.abs(pinnedAxisCrosshair.y - y) < 22) {
+              setPinnedAxisCrosshair(null);
+              setHoverPos(null);
+            } else {
+              const price = geometry.yToPrice(y);
+              setHoverPos({ x, y });
+              setPinnedAxisCrosshair({ y, price });
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    // Silky smooth horizontal momentum glide after a quick 1-finger swipe on the chart
+    if (st.mode === "pan" && Math.abs(st.vxBarsPerMs) > 0.008) {
+      let velocity = Math.max(-0.45, Math.min(0.45, st.vxBarsPerMs));
+      let prevFrame = performance.now();
+      const minOffset = -candles.length + 14;
+      const stepInertia = (ts: number) => {
+        const dt = Math.min(32, Math.max(4, ts - prevFrame));
+        prevFrame = ts;
+        const deltaBars = velocity * dt;
+        velocity *= Math.pow(0.92, dt / 16);
+        setRightOffset((prev) => Math.max(minOffset, Math.min(35, prev + deltaBars)));
+        if (Math.abs(velocity) > 0.0018) {
+          inertiaRafRef.current = requestAnimationFrame(stepInertia);
+        } else {
+          inertiaRafRef.current = null;
+        }
+      };
+      inertiaRafRef.current = requestAnimationFrame(stepInertia);
+    }
   };
 
   const c = activeCandle?.candle;
@@ -1880,78 +3865,296 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           )}
         </div>
 
-        {/* Interactive Indicator Pills (desktop/tablet; mobile manages indicators from Topbar button for unobstructed chart) */}
-        <div className="pointer-events-auto hidden sm:flex flex-wrap items-center gap-1.5">
+        {/* Vela-Style Active Indicator Legend Rows (desktop/tablet) */}
+        <div className="pointer-events-auto hidden sm:flex flex-col items-start gap-1">
           {cell.indicators.smartSignals && (
-            <button
-              onClick={() => onToggleIndicator("smartSignals")}
-              className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-tv-up" />
-              <span>Smart Money Signals</span>
-              <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
-            </button>
-          )}
-          {cell.indicators.tradeLevels && (
-            <button
-              onClick={() => onToggleIndicator("tradeLevels")}
-              className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up"
-                }`}
-              />
-              <span>
-                {displayedSetup
-                  ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Entry / TP / SL`
-                  : "Entry / TP / SL"}
+            <div className="relative flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-tv-surface/90 border border-tv-border text-[11px] text-tv-fg-secondary">
+              <span className="font-medium text-tv-fg/95">
+                TH-VIEW · Signals &amp; Overlays [7.3]
               </span>
-              <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
-            </button>
+              {trendDashboard?.smartTrailPrice != null && (
+                <span
+                  className={`font-mono text-[10.5px] font-semibold ${
+                    trendDashboard.smartTrailDir === "bull" ? "text-[#60a5fa]" : "text-[#f87171]"
+                  }`}
+                >
+                  {formatPrice(trendDashboard.smartTrailPrice, market.decimals)}
+                </span>
+              )}
+              <div className="flex items-center gap-0.5 ml-1 pl-1 border-l border-tv-border/80">
+                <button
+                  type="button"
+                  onClick={() => onToggleIndicator("smartSignals")}
+                  title="Hide Signals & Overlays"
+                  className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                >
+                  <Eye className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenIndicatorSettings
+                      ? onOpenIndicatorSettings("smartSignals")
+                      : setSignalSettingsOpen((v) => !v)
+                  }
+                  title="Signals & Overlays Settings"
+                  className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                >
+                  <Settings className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleIndicator("smartSignals")}
+                  title="Remove Indicator"
+                  className="p-0.5 rounded text-tv-fg-muted hover:text-tv-down hover:bg-tv-hover transition"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+
+              {signalSettingsOpen && (
+                <div
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="tv-popover absolute top-7 left-0 w-56 rounded-xl p-3 z-40 space-y-2.5 text-[11.5px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-tv-fg">Signals &amp; Overlays</span>
+                    <button
+                      type="button"
+                      onClick={() => setSignalSettingsOpen(false)}
+                      className="text-tv-fg-muted hover:text-tv-fg"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-tv-fg-secondary">
+                      <span>Signal Sensitivity</span>
+                      <span className="font-mono font-semibold text-tv-up">{signalSensitivity}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={6}
+                      max={18}
+                      value={signalSensitivity}
+                      onChange={(e) => setSignalSensitivity(Number(e.target.value))}
+                      className="w-full accent-[#10b981] cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[9.5px] text-tv-fg-muted">
+                      <span>Fast (6)</span>
+                      <span>Balanced (10)</span>
+                      <span>Smooth (18)</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
-          {cell.indicators.emaRibbon && (
-            <button
-              onClick={() => onToggleIndicator("emaRibbon")}
-              className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-              <span>EMA 20/50 Ribbon</span>
-              <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
-            </button>
-          )}
-          {cell.indicators.orderBlocks && (
-            <button
-              onClick={() => onToggleIndicator("orderBlocks")}
-              className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-tv-accent" />
-              <span>Order Blocks</span>
-              <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
-            </button>
-          )}
-          {cell.indicators.bollinger && (
-            <button
-              onClick={() => onToggleIndicator("bollinger")}
-              className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
-              <span>BB (20, 2)</span>
-              <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
-            </button>
-          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {cell.indicators.tradeLevels && (
+              <button
+                onClick={() => onToggleIndicator("tradeLevels")}
+                className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up"
+                  }`}
+                />
+                <span>
+                  {displayedSetup
+                    ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Entry / TP / SL`
+                    : "Entry / TP / SL"}
+                </span>
+                <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
+              </button>
+            )}
+            {cell.indicators.emaRibbon && (
+              <div className="group flex items-center gap-1 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+                <span>
+                  EMA {indicatorSettings.emaRibbon.fastLength}/{indicatorSettings.emaRibbon.slowLength}
+                </span>
+                {onOpenIndicatorSettings && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenIndicatorSettings("emaRibbon")}
+                    title="EMA Settings"
+                    className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                  >
+                    <Settings className="w-2.5 h-2.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onToggleIndicator("emaRibbon")}
+                  title="Hide EMA Ribbon"
+                  className="p-0.5 rounded text-tv-fg-muted hover:text-tv-down transition"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
+            {cell.indicators.orderBlocks && (
+              <button
+                onClick={() => onToggleIndicator("orderBlocks")}
+                className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-tv-accent" />
+                <span>Order Blocks</span>
+                <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
+              </button>
+            )}
+            {cell.indicators.bollinger && (
+              <div className="group flex items-center gap-1 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
+                <span>
+                  BB ({indicatorSettings.bollinger.length}, {indicatorSettings.bollinger.mult})
+                </span>
+                {onOpenIndicatorSettings && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenIndicatorSettings("bollinger")}
+                    title="Bollinger Bands Settings"
+                    className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                  >
+                    <Settings className="w-2.5 h-2.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onToggleIndicator("bollinger")}
+                  title="Hide Bollinger Bands"
+                  className="p-0.5 rounded text-tv-fg-muted hover:text-tv-down transition"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
+            {(
+              [
+                { key: "priceActionConcepts", label: "Price Action Concepts™ [2.3.4]", dot: "bg-emerald-400" },
+                { key: "oscillatorMatrix", label: "Oscillator Matrix™ [7.2.3]", dot: "bg-sky-400" },
+                { key: "msFibQuarters", label: "MS Fib Quarters", dot: "bg-amber-400" },
+                { key: "nyOpens", label: "NY Opens", dot: "bg-sky-400" },
+                { key: "chochSweep", label: "CHoCH Sweep", dot: "bg-emerald-400" },
+                { key: "superTrend", label: `SuperTrend (${indicatorSettings.superTrend.atrLength}, ${indicatorSettings.superTrend.multiplier})`, dot: "bg-emerald-400" },
+                { key: "macd", label: `MACD (${indicatorSettings.macd.fastLength}, ${indicatorSettings.macd.slowLength}, ${indicatorSettings.macd.signalLength})`, dot: "bg-sky-400" },
+                { key: "cvd", label: `CVD (${indicatorSettings.cvd.anchor})`, dot: "bg-cyan-400" },
+                { key: "volumeBubbles", label: "Volume Bubbles", dot: "bg-teal-400" },
+                { key: "vwap", label: "VWAP", dot: "bg-amber-500" },
+                { key: "sma200", label: `SMA ${indicatorSettings.sma200.length}`, dot: "bg-zinc-200" },
+                { key: "donchian", label: `Donchian (${indicatorSettings.donchian.length})`, dot: "bg-cyan-400" },
+                { key: "autoFvg", label: "Auto FVG", dot: "bg-emerald-400" },
+                { key: "vrvp", label: "VRVP", dot: "bg-amber-400" },
+                { key: "pivots", label: "Pivots", dot: "bg-rose-400" },
+              ] as const
+            ).map(
+              (extra) => {
+                if (!cell.indicators[extra.key]) return null;
+                const isHidden = Boolean(cell.hiddenIndicators?.[extra.key]);
+                return (
+                  <div
+                    key={extra.key}
+                    className={`group flex items-center gap-1 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] hover:border-tv-border-strong transition ${
+                      isHidden ? "text-tv-fg-muted line-through opacity-70" : "text-tv-fg-secondary hover:text-tv-fg"
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${extra.dot}`} />
+                    <span>{extra.label}</span>
+                    {onToggleIndicatorVisibility && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleIndicatorVisibility(extra.key)}
+                        title={isHidden ? `Show ${extra.label}` : `Hide ${extra.label}`}
+                        className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                      >
+                        {isHidden ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+                      </button>
+                    )}
+                    {onOpenIndicatorSettings && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenIndicatorSettings(extra.key)}
+                        title={`${extra.label} Settings`}
+                        className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                      >
+                        <Settings className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onToggleIndicator(extra.key)}
+                      title={`Remove ${extra.label}`}
+                      className="p-0.5 rounded text-tv-fg-muted hover:text-tv-down transition"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                );
+              }
+            )}
+            {customScripts
+              .filter((s) => s.enabled)
+              .map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => onToggleCustomScript?.(s.id)}
+                  title={`Pine Script® v${s.version} — Click to hide`}
+                  className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-[#38bdf8]/40 text-[10px] text-tv-fg hover:border-[#38bdf8] transition"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]" />
+                  <span>{s.name}</span>
+                  <span className="text-[9px] font-mono text-tv-fg-muted">v{s.version}</span>
+                  <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
+                </button>
+              ))}
+          </div>
         </div>
         {(draftStart || activeTool !== "cursor") && (
-          <div className="pointer-events-auto flex items-center">
-            {draftStart ? (
-              <span className="px-2 py-0.5 rounded bg-tv-accent/20 border border-tv-accent/50 text-[10px] font-medium text-tv-fg">
-                Tap second point to place {activeToolLabel}
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex items-center gap-1.5 mt-0.5"
+          >
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-lg text-[11px] font-medium text-tv-fg">
+              <span className="w-1.5 h-1.5 rounded-full bg-tv-accent shrink-0" />
+              <span className="truncate max-w-[190px] sm:max-w-none">
+                {draftStart
+                  ? `Tap 2nd point · ${activeToolLabel}`
+                  : DRAWING_TOOL_MAP[activeTool]?.clicks === 0
+                    ? `${activeToolLabel} · Draw with 1 finger`
+                    : DRAWING_TOOL_MAP[activeTool]?.clicks === 1
+                      ? `${activeToolLabel} · Tap chart to place`
+                      : `${activeToolLabel} · Drag or tap 2 pts`}
               </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded bg-tv-surface/95 border border-tv-border-strong text-[10px] font-medium text-tv-fg-secondary">
-                {activeToolLabel} · Keep drawing
-              </span>
-            )}
+              {draftStart && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftStart(null);
+                    setHoverPos(null);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-tv-elev border border-tv-border text-[10px] text-tv-fg-secondary hover:text-tv-fg transition"
+                >
+                  Cancel
+                </button>
+              )}
+              {onExitDrawingTool && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftStart(null);
+                    setHoverPos(null);
+                    onExitDrawingTool();
+                  }}
+                  className="px-2 py-0.5 rounded bg-tv-accent text-white text-[10px] font-semibold hover:opacity-90 transition"
+                >
+                  Done
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -2182,15 +4385,284 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         );
       })()}
 
-      {/* Floating Auto-fit Button */}
-      <div className="absolute bottom-9 right-[90px] z-10 flex items-center gap-1 opacity-70 hover:opacity-100 transition">
+      {/* Vela-Style Interactive [ + | price ] Crosshair Button on Right Price Axis */}
+      {(() => {
+        const isValidHover =
+          !activeDragMode &&
+          hoverPos &&
+          hoverPos.x >= 0 &&
+          hoverPos.x <= geometry.plotW &&
+          hoverPos.y >= 12 &&
+          hoverPos.y <= geometry.mainH - 12;
+        const targetY =
+          axisQuickMenu?.y ??
+          pinnedAxisCrosshair?.y ??
+          (isValidHover && hoverPos ? hoverPos.y : null);
+        const targetPrice =
+          axisQuickMenu?.price ??
+          pinnedAxisCrosshair?.price ??
+          (isValidHover && hoverPos ? geometry.yToPrice(hoverPos.y) : null);
+
+        if (targetY == null || targetPrice == null || !candles.length) return null;
+        const formattedPrice = formatPrice(targetPrice, market.decimals);
+        const menuTop = Math.max(12, Math.min(geometry.mainH - 118, targetY - 12));
+
+        return (
+          <>
+            <button
+              type="button"
+              onMouseEnter={() => setPinnedAxisCrosshair({ y: targetY, price: targetPrice })}
+              onMouseLeave={() => {
+                if (!axisQuickMenu) setPinnedAxisCrosshair(null);
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setAxisQuickMenu((prev) =>
+                  prev ? null : { y: targetY, price: targetPrice }
+                );
+              }}
+              title={`Add alert or line at ${formattedPrice}`}
+              style={{
+                top: `${Math.round(targetY) - 11}px`,
+                right: `${PRICE_AXIS_WIDTH - 1}px`,
+              }}
+              className="absolute z-20 h-[22px] w-[26px] sm:h-[20px] sm:w-[22px] rounded-l-[3px] bg-[#444750] hover:bg-[#555964] active:bg-[#5f6470] border-r border-white/20 text-white flex items-center justify-center shadow-sm transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 sm:w-3 sm:h-3 stroke-[2.5]" />
+            </button>
+
+            {axisQuickMenu && (
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                style={{
+                  top: `${menuTop}px`,
+                  right: `${PRICE_AXIS_WIDTH + 28}px`,
+                }}
+                className="tv-popover absolute z-40 w-[224px] sm:w-[238px] max-w-[calc(100%-120px)] rounded-lg py-1 text-[12px] shadow-2xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onQuickAddAlert?.(axisQuickMenu.price);
+                    setAxisQuickMenu(null);
+                    setPinnedAxisCrosshair(null);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg transition"
+                >
+                  <BellPlus className="w-3.5 h-3.5 text-tv-fg-muted shrink-0" />
+                  <span className="truncate">
+                    <span className="hidden sm:inline">
+                      Add alert on <span className="font-semibold text-tv-fg">{cell.symbol}</span> at{" "}
+                    </span>
+                    <span className="sm:hidden">Alert at </span>
+                    <span className="font-mono text-tv-fg">{formattedPrice}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lastIdx = Math.max(0, candles.length - 1);
+                    const created = buildNewDrawing("hline", [
+                      { index: lastIdx, price: axisQuickMenu.price },
+                    ]);
+                    onAddDrawing(created);
+                    onSelectDrawing(created.id);
+                    setAxisQuickMenu(null);
+                    setPinnedAxisCrosshair(null);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg transition"
+                >
+                  <Minus className="w-3.5 h-3.5 text-tv-fg-muted shrink-0" />
+                  <span className="truncate">
+                    <span className="hidden sm:inline">Draw horizontal line at </span>
+                    <span className="sm:hidden">Horizontal line at </span>
+                    <span className="font-mono text-tv-fg">{formattedPrice}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof navigator !== "undefined" && navigator.clipboard) {
+                      navigator.clipboard.writeText(formattedPrice).catch(() => {});
+                    }
+                    setAxisQuickMenu(null);
+                    setPinnedAxisCrosshair(null);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg transition"
+                >
+                  <Copy className="w-3.5 h-3.5 text-tv-fg-muted shrink-0" />
+                  <span>
+                    Copy price <span className="font-mono text-tv-fg">{formattedPrice}</span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </>
+        );
+      })()}
+
+      {/* Vela / TradingView Floating Bottom Chart Controls (Zoom −/+ · Scroll ‹/› · Reset ↺) */}
+      {replayMode !== "selecting" && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ left: `calc((100% - ${PRICE_AXIS_WIDTH}px) / 2)` }}
+          className="hidden sm:flex absolute bottom-9 -translate-x-1/2 z-10 items-center gap-0.5 px-1 py-0.5 rounded-lg bg-tv-surface/85 backdrop-blur-sm border border-tv-border/90 shadow-lg opacity-65 hover:opacity-100 transition-opacity"
+        >
         <button
+          type="button"
+          onClick={() => handleZoomStep("out")}
+          title="Zoom Out"
+          className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover transition"
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => handleZoomStep("in")}
+          title="Zoom In"
+          className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover transition"
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+        <div className="h-3.5 w-[1px] bg-tv-border mx-0.5" />
+        <button
+          type="button"
+          onClick={() => handleScrollBars("left")}
+          title="Scroll Left"
+          className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover transition"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => handleScrollBars("right")}
+          title="Scroll Right"
+          className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover transition"
+        >
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+        <div className="h-3.5 w-[1px] bg-tv-border mx-0.5" />
+        <button
+          type="button"
           onClick={handleResetView}
-          title="Auto-fit chart view (reset price & time axes)"
-          className="p-1.5 rounded bg-tv-surface/90 border border-tv-border text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover transition"
+          title="Reset chart view (auto-fit price & time axes)"
+          className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover transition"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
+      </div>
+      )}
+
+      {/* Mobile Floating Compact Chart Controls (Thumb-Friendly Zoom −/+ · Reset ↺ · Jump ») */}
+      {replayMode !== "selecting" && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className="sm:hidden absolute bottom-[72px] right-[94px] z-10 flex items-center gap-1"
+        >
+          {(rightOffset < -2 || Math.abs(yScaleFactor - 1) > 0.08 || Math.abs(yPanPrice) > 0.01) && (
+            <button
+              type="button"
+              onClick={handleJumpToLatest}
+              title="Jump to latest candle & auto-fit scale"
+              className="h-8 w-8 rounded-lg bg-tv-surface/92 backdrop-blur-sm border border-tv-border-strong text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg shadow-md flex items-center justify-center transition"
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
+          )}
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-tv-surface/88 backdrop-blur-sm border border-tv-border/90 shadow-md">
+            <button
+              type="button"
+              onClick={() => handleZoomStep("out")}
+              title="Zoom Out"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleZoomStep("in")}
+              title="Zoom In"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <div className="h-3.5 w-[1px] bg-tv-border mx-0.5" />
+            <button
+              type="button"
+              onClick={handleResetView}
+              title="Reset chart view"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Vela-Style Bottom-Right Compact Signal Dashboard Table (Optimal Sensitivity & Trend Strength) */}
+      {cell.indicators.smartSignals &&
+        indicatorSettings.smartSignals.showDashboard &&
+        trendDashboard &&
+        !isMultiLayout &&
+        replayMode !== "selecting" && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={() =>
+            onOpenIndicatorSettings
+              ? onOpenIndicatorSettings("smartSignals")
+              : setSignalSettingsOpen((v) => !v)
+          }
+          title="Click to configure Signals & Overlays"
+          className="hidden md:block absolute bottom-9 right-[96px] z-10 rounded-[5px] overflow-hidden border border-white/10 shadow-xl text-[11px] font-sans cursor-pointer select-none backdrop-blur-sm"
+        >
+          <div className="grid grid-cols-[auto_auto] divide-y divide-white/10">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#222634]/90 text-[#c9cdd8] border-r border-white/10">
+              <Search className="w-3 h-3 text-[#60a5fa] shrink-0" />
+              <span className="whitespace-nowrap">Optimal Sensitivity</span>
+            </div>
+            <div className="px-2.5 py-1 bg-[#1e3d42]/90 font-mono font-semibold text-[#5eead4] text-left">
+              {trendDashboard.optimalSensitivity}
+            </div>
+            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-[#222634]/90 text-[#c9cdd8] border-r border-white/10">
+              <Sparkles className="w-3 h-3 text-[#60a5fa] shrink-0" />
+              <span className="whitespace-nowrap">Trend Strength</span>
+            </div>
+            <div
+              className={`px-2.5 py-1 font-medium whitespace-nowrap ${
+                trendDashboard.regime === "Bullish"
+                  ? "bg-[#164237]/90 text-[#4ade80]"
+                  : trendDashboard.regime === "Bearish"
+                    ? "bg-[#461e26]/90 text-[#f87171]"
+                    : "bg-[#1e3d42]/90 text-[#5eead4]"
+              }`}
+            >
+              {trendDashboard.regime} ({trendDashboard.strengthPct.toFixed(2)}%)
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Bottom-Right Jump-to-Latest & Multi-Layout Active Tag */}
+      <div
+        onMouseDown={(e) => e.stopPropagation()}
+        className={`hidden sm:flex absolute ${
+          cell.indicators.smartSignals && trendDashboard && !isMultiLayout ? "bottom-[96px]" : "bottom-9"
+        } right-[96px] z-10 items-center gap-1`}
+      >
+        {(rightOffset < -2 || Math.abs(yScaleFactor - 1) > 0.08 || Math.abs(yPanPrice) > 0.01) && (
+          <button
+            type="button"
+            onClick={handleJumpToLatest}
+            title="Jump to latest candle & auto-fit scale"
+            className="h-7 px-2 rounded-md bg-tv-surface/95 border border-tv-border-strong text-tv-fg-secondary hover:text-tv-fg hover:bg-tv-hover shadow-md flex items-center gap-1 text-[11px] font-medium transition"
+          >
+            <ChevronsRight className="w-3.5 h-3.5" />
+          </button>
+        )}
         {isMultiLayout && isActive && (
           <span className="px-1.5 py-1 rounded bg-tv-accent/15 border border-tv-accent/40 text-[10px] font-semibold text-tv-fg flex items-center gap-1">
             <Maximize2 className="w-2.5 h-2.5" />
@@ -2209,12 +4681,105 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         </div>
       )}
 
-      {/* Clean loading state until real market candles arrive (never renders synthetic candles) */}
+      {/* Ultra-slim institutional top progress bar when syncing/refreshing live candles */}
+      {(isLoading || isRefreshing) && (
+        <div className="pointer-events-none absolute top-0 inset-x-0 h-[2px] z-30 overflow-hidden bg-tv-border/40">
+          <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-transparent via-tv-up to-transparent tv-progress-sweep" />
+        </div>
+      )}
+
+      {/* Clean ghost-candlestick chart skeleton while real market candles sync */}
       {candles.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-tv-canvas/80">
-          <div className="w-5 h-5 rounded-full border-2 border-tv-border-strong border-t-tv-fg animate-spin" />
-          <div className="text-[12px] font-medium text-tv-fg-secondary">
-            {isLoading ? `Loading live ${cell.symbol} (${cell.timeframe})...` : `Syncing real ${cell.symbol} feed...`}
+        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col bg-tv-canvas overflow-hidden">
+          {/* Subtle ghost candlestick silhouette & right-axis shimmer ticks */}
+          <div className="flex-1 flex min-h-0">
+            <div className="flex-1 relative flex items-end justify-around px-6 pb-10 pt-16 gap-2 opacity-65">
+              {[
+                { h: 28, b: 14, up: true, d: 0 },
+                { h: 38, b: 22, up: false, d: 80 },
+                { h: 32, b: 18, up: true, d: 160 },
+                { h: 48, b: 28, up: true, d: 240 },
+                { h: 42, b: 20, up: false, d: 320 },
+                { h: 56, b: 34, up: true, d: 400 },
+                { h: 50, b: 24, up: true, d: 480 },
+                { h: 44, b: 26, up: false, d: 560 },
+                { h: 62, b: 36, up: true, d: 640 },
+                { h: 58, b: 30, up: true, d: 720 },
+                { h: 52, b: 22, up: false, d: 800 },
+                { h: 66, b: 38, up: true, d: 880 },
+                { h: 60, b: 28, up: false, d: 960 },
+                { h: 72, b: 42, up: true, d: 1040 },
+              ].map((bar, idx) => (
+                <div
+                  key={idx}
+                  style={{ height: `${bar.h}%`, animationDelay: `${bar.d}ms` }}
+                  className="flex-1 max-w-[14px] flex flex-col items-center justify-end tv-ghost-breath"
+                >
+                  <div className="w-[1.5px] h-4 bg-tv-border-strong/70 rounded-full" />
+                  <div
+                    style={{ height: `${bar.b * 2.2}px` }}
+                    className={`w-full rounded-[2px] ${
+                      bar.up ? "bg-tv-up/20 border border-tv-up/25" : "bg-tv-down/20 border border-tv-down/25"
+                    }`}
+                  />
+                  <div className="w-[1.5px] h-3 bg-tv-border-strong/70 rounded-full" />
+                </div>
+              ))}
+            </div>
+
+            {/* Right price-axis skeleton ticks */}
+            <div className="w-[88px] border-l border-tv-border px-3 py-10 flex flex-col justify-between">
+              {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+                <div
+                  key={i}
+                  style={{ animationDelay: `${i * 110}ms` }}
+                  className="h-2.5 w-14 rounded bg-tv-elev tv-ghost-breath"
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Bottom time-axis skeleton bar */}
+          <div className="h-[28px] border-t border-tv-border px-8 flex items-center justify-between">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                style={{ animationDelay: `${i * 120}ms` }}
+                className="h-2 w-10 rounded bg-tv-elev tv-ghost-breath"
+              />
+            ))}
+          </div>
+
+          {/* Centered sleek frosted TH-VIEW-TRADER sync status card */}
+          <div className="absolute inset-0 flex items-center justify-center">
+            <div className="flex flex-col items-center gap-2.5 px-5 py-4 rounded-2xl bg-tv-surface/92 backdrop-blur-md border border-tv-border-strong/90 shadow-2xl min-w-[216px]">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/logo.svg"
+                  alt="TH-VIEW-TRADER"
+                  className="w-6 h-6 shrink-0"
+                />
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[13px] font-bold tracking-tight text-tv-fg">
+                    {cell.symbol}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-tv-elev border border-tv-border text-[10px] font-mono text-tv-fg-secondary">
+                    {cell.timeframe}
+                  </span>
+                </div>
+              </div>
+
+              <div className="w-full h-[3px] rounded-full bg-tv-elev overflow-hidden">
+                <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-transparent via-tv-up to-transparent tv-progress-sweep" />
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-tv-fg-muted">
+                <span className="w-1.5 h-1.5 rounded-full bg-tv-up tv-live-dot" />
+                <span>
+                  {isLoading ? "Loading real-time candles" : "Syncing live market feed"}
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -2236,9 +4801,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             if (drag.moved) onCommitDrawingMove(drag.id, drag.origPoints, drag.lastPoints);
             drawingDragRef.current = null;
           }
-          setActiveDragMode(null);
+          if (activeDragMode !== "priceAxis" && activeDragMode !== "timeAxis") {
+            setActiveDragMode(null);
+          }
         }}
-        onDoubleClick={handleResetView}
+        onDoubleClick={handleCanvasDoubleClick}
         onWheel={handleWheel}
         className={`block w-full h-full touch-none ${
           replayMode === "selecting"

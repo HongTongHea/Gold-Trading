@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "TH-VIEW-TRADER — Real-Time Gold & Metals Charting Terminal",
+  title: "XAUUSD · TH-VIEW-TRADER",
   description:
     "TH-VIEW-TRADER live real-time Gold & Precious Metals charting terminal with Bar Replay, full drawing tool suite, Smart Money overlays, multi-chart layouts, and live market feeds.",
   icons: {

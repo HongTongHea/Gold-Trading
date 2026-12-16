@@ -324,6 +324,66 @@ export const WatchlistPanel: React.FC<WatchlistPanelProps> = ({
   const [detailCollapsed, setDetailCollapsed] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [removedSymbols, setRemovedSymbols] = useState<string[]>([]);
+  const [wlHydrated, setWlHydrated] = useState(false);
+
+  // Restore saved Watchlist preferences on client mount
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("thview_trader_watchlist_v1");
+      if (raw) {
+        const s = JSON.parse(raw) as {
+          filterTab?: FilterTab;
+          sortMode?: SortMode;
+          showSparkline?: boolean;
+          detailCollapsed?: boolean;
+          collapsedGroups?: Record<string, boolean>;
+          removedSymbols?: string[];
+        };
+        if (s.filterTab === "all" || s.filterTab === "gainers" || s.filterTab === "losers") {
+          setFilterTab(s.filterTab);
+        }
+        if (
+          s.sortMode === "manual" ||
+          s.sortMode === "pct_desc" ||
+          s.sortMode === "pct_asc" ||
+          s.sortMode === "price_desc" ||
+          s.sortMode === "name_asc"
+        ) {
+          setSortMode(s.sortMode);
+        }
+        if (typeof s.showSparkline === "boolean") setShowSparkline(s.showSparkline);
+        if (typeof s.detailCollapsed === "boolean") setDetailCollapsed(s.detailCollapsed);
+        if (s.collapsedGroups && typeof s.collapsedGroups === "object") {
+          setCollapsedGroups(s.collapsedGroups);
+        }
+        if (Array.isArray(s.removedSymbols)) setRemovedSymbols(s.removedSymbols);
+      }
+    } catch {
+      // Ignore storage errors
+    } finally {
+      setWlHydrated(true);
+    }
+  }, []);
+
+  // Auto-save Watchlist preferences on change
+  useEffect(() => {
+    if (!wlHydrated) return;
+    try {
+      window.localStorage.setItem(
+        "thview_trader_watchlist_v1",
+        JSON.stringify({
+          filterTab,
+          sortMode,
+          showSparkline,
+          detailCollapsed,
+          collapsedGroups,
+          removedSymbols,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [wlHydrated, filterTab, sortMode, showSparkline, detailCollapsed, collapsedGroups, removedSymbols]);
 
   const allMarkets = useMemo(() => {
     const seen = new Set(GOLD_MARKETS.map((m) => m.symbol));

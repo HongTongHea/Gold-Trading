@@ -15,6 +15,7 @@ import {
   Moon,
   Palette,
   Check,
+  RefreshCw,
 } from "lucide-react";
 
 export interface TabBarItem {
@@ -30,6 +31,8 @@ interface TabBarProps {
   isLive: boolean;
   feedStatus: "connecting" | "live" | "fallback";
   feedSourceLabel: string;
+  isRefreshing?: boolean;
+  onRefreshData?: () => void;
   onSelectTab: (tabId: string) => void;
   onAddTab: () => void;
   onCloseTab: (tabId: string) => void;
@@ -44,6 +47,8 @@ export const TabBar: React.FC<TabBarProps> = ({
   isLive,
   feedStatus,
   feedSourceLabel,
+  isRefreshing = false,
+  onRefreshData,
   onSelectTab,
   onAddTab,
   onCloseTab,
@@ -236,6 +241,23 @@ export const TabBar: React.FC<TabBarProps> = ({
             </>
           )}
         </button>
+
+        {onRefreshData && (
+          <button
+            type="button"
+            onClick={onRefreshData}
+            disabled={isRefreshing}
+            title="Refresh live market feed"
+            aria-label="Refresh live market feed"
+            className={`flex items-center justify-center w-6 h-6 rounded transition ${
+              isRefreshing
+                ? "bg-tv-up/12 text-tv-up"
+                : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
+            }`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+          </button>
+        )}
 
         <button
           onClick={toggleFullscreen}

@@ -89,18 +89,22 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
     setDragOffset({ dx: 0, dy: 0 });
   }, [drawing.id]);
 
-  // Close menus when clicking outside the toolbar
+  // Close menus when clicking/tapping outside the toolbar
   useEffect(() => {
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: MouseEvent | TouchEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
       }
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    document.addEventListener("touchstart", onDown, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("touchstart", onDown);
+    };
   }, []);
 
-  // Drag handle for repositioning the floating toolbar
+  // Drag handle for repositioning the floating toolbar (mouse + mobile/iPad touch)
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!dragRef.current) return;
@@ -109,14 +113,28 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
         dy: dragRef.current.origDy + (e.clientY - dragRef.current.startY),
       });
     };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!dragRef.current || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      setDragOffset({
+        dx: dragRef.current.origDx + (t.clientX - dragRef.current.startX),
+        dy: dragRef.current.origDy + (t.clientY - dragRef.current.startY),
+      });
+    };
     const onUp = () => {
       dragRef.current = null;
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("touchmove", onTouchMove, { passive: true });
+    window.addEventListener("touchend", onUp);
+    window.addEventListener("touchcancel", onUp);
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onUp);
+      window.removeEventListener("touchcancel", onUp);
     };
   }, []);
 
@@ -124,12 +142,15 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   const lineStyle = drawing.lineStyle ?? "solid";
   const opacity = drawing.opacity ?? 1;
 
-  // Clamp position safely within the chart viewport
+  // Clamp position safely within the chart viewport (mobile, iPad & desktop)
+  const isCompactViewport = containerSize.width > 0 && containerSize.width < 500;
   const rawLeft = anchor.x + dragOffset.dx;
   const rawTop = anchor.y + dragOffset.dy;
-  const halfW = 195;
-  const left = Math.max(halfW + 10, Math.min(Math.max(halfW + 10, containerSize.width - halfW - 86), rawLeft));
-  const top = Math.max(46, Math.min(Math.max(46, containerSize.height - 64), rawTop));
+  const halfW = isCompactViewport ? Math.max(120, (containerSize.width - 16) / 2) : 195;
+  const left = isCompactViewport
+    ? containerSize.width / 2
+    : Math.max(halfW + 10, Math.min(Math.max(halfW + 10, containerSize.width - halfW - 92), rawLeft));
+  const top = Math.max(48, Math.min(Math.max(48, containerSize.height - 72), rawTop));
 
   const saveText = () => {
     onUpdate({ label: textDraft.trim() || undefined });
@@ -140,12 +161,13 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
     <div
       ref={barRef}
       onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       style={{ left: `${left}px`, top: `${top}px`, transform: "translate(-50%, 0)" }}
-      className="absolute z-30 select-none"
+      className="absolute z-30 select-none max-w-[calc(100%-16px)]"
     >
       {/* Main Floating Pill Bar */}
-      <div className="tv-popover flex items-center gap-0.5 h-[40px] px-1.5 rounded-[11px] bg-[#16161a]/95 backdrop-blur-md">
+      <div className="tv-popover flex items-center gap-0.5 h-[40px] px-1.5 rounded-[11px] bg-[#16161a]/95 backdrop-blur-md overflow-x-auto sm:overflow-visible no-scrollbar">
         {/* 1. Drag Grip */}
         <button
           type="button"
@@ -158,8 +180,18 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
               origDy: dragOffset.dy,
             };
           }}
+          onTouchStart={(e) => {
+            if (e.touches.length !== 1) return;
+            const t = e.touches[0];
+            dragRef.current = {
+              startX: t.clientX,
+              startY: t.clientY,
+              origDx: dragOffset.dx,
+              origDy: dragOffset.dy,
+            };
+          }}
           title="Drag toolbar"
-          className="h-7 w-5 flex items-center justify-center text-tv-fg-muted hover:text-tv-fg cursor-grab active:cursor-grabbing"
+          className="h-7 w-5 shrink-0 flex items-center justify-center text-tv-fg-muted hover:text-tv-fg cursor-grab active:cursor-grabbing"
         >
           <GripVertical className="w-3.5 h-3.5" />
         </button>
@@ -179,7 +211,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
             <Bookmark className="w-[15px] h-[15px]" />
           </button>
           {openMenu === "template" && (
-            <div className="tv-popover absolute top-10 left-0 w-44 rounded-lg p-1.5 z-50 text-[12px]">
+            <div className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:translate-x-0 sm:absolute sm:top-10 sm:left-0 w-44 rounded-lg p-1.5 z-50 text-[12px]">
               <button
                 type="button"
                 onClick={() => {
@@ -227,7 +259,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
           </button>
 
           {openMenu === "color" && (
-            <div className="tv-popover absolute top-10 left-0 w-[184px] rounded-xl p-2.5 z-50 space-y-2">
+            <div className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:translate-x-0 sm:absolute sm:top-10 sm:left-0 w-[196px] sm:w-[184px] rounded-xl p-2.5 z-50 space-y-2">
               <div className="grid grid-cols-5 gap-1.5">
                 {COLOR_SWATCHES.map((hex) => (
                   <button
@@ -285,7 +317,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
           </button>
 
           {openMenu === "width" && (
-            <div className="tv-popover absolute top-10 left-0 w-28 rounded-lg p-1 z-50">
+            <div className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:translate-x-0 sm:absolute sm:top-10 sm:left-0 w-32 sm:w-28 rounded-lg p-1 z-50">
               {WIDTH_OPTIONS.map((w) => (
                 <button
                   key={w}
@@ -336,7 +368,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
           </button>
 
           {openMenu === "style" && (
-            <div className="tv-popover absolute top-10 left-0 w-32 rounded-lg p-1 z-50">
+            <div className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:translate-x-0 sm:absolute sm:top-10 sm:left-0 w-36 sm:w-32 rounded-lg p-1 z-50">
               {STYLE_OPTIONS.map((st) => (
                 <button
                   key={st.id}
@@ -385,7 +417,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
                 e.preventDefault();
                 saveText();
               }}
-              className="tv-popover absolute top-10 right-0 w-60 rounded-xl p-2.5 z-50 space-y-2"
+              className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:left-auto sm:translate-x-0 sm:absolute sm:top-10 sm:right-0 w-60 rounded-xl p-2.5 z-50 space-y-2"
             >
               <div className="text-[10.5px] font-semibold uppercase tracking-wider text-tv-fg-muted">
                 Drawing Label
@@ -440,7 +472,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
           </button>
 
           {openMenu === "settings" && (
-            <div className="tv-popover absolute top-10 right-0 w-56 rounded-xl p-3 z-50 space-y-3 text-[11.5px]">
+            <div className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:left-auto sm:translate-x-0 sm:absolute sm:top-10 sm:right-0 w-56 rounded-xl p-3 z-50 space-y-3 text-[11.5px]">
               <div className="font-semibold text-tv-fg">Drawing Style</div>
               <div className="space-y-1">
                 <div className="flex justify-between text-tv-fg-muted">
@@ -521,7 +553,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
           </button>
 
           {openMenu === "more" && (
-            <div className="tv-popover absolute top-10 right-0 w-44 rounded-lg p-1 z-50 text-[12px]">
+            <div className="tv-popover fixed left-1/2 -translate-x-1/2 top-[132px] sm:left-auto sm:translate-x-0 sm:absolute sm:top-10 sm:right-0 w-44 rounded-lg p-1 z-50 text-[12px]">
               <button
                 type="button"
                 onClick={() => {

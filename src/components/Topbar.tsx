@@ -34,6 +34,7 @@ interface TopbarProps {
   replayMode: "off" | "selecting" | "active";
   onToggleReplay: () => void;
   onOpenSearch: () => void;
+  onOpenIndicators: () => void;
   onChangeTimeframe: (tf: Timeframe) => void;
   onChangeChartStyle: (style: ChartStyle) => void;
   onToggleIndicator: (key: keyof IndicatorConfig) => void;
@@ -111,6 +112,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   replayMode,
   onToggleReplay,
   onOpenSearch,
+  onOpenIndicators,
   onChangeTimeframe,
   onChangeChartStyle,
   onToggleIndicator,
@@ -256,68 +258,21 @@ export const Topbar: React.FC<TopbarProps> = ({
           )}
         </div>
 
-        {/* Indicators Popover */}
-        <div className="relative shrink-0">
-          <button
-            onClick={() => setOpenMenu(openMenu === "indicators" ? null : "indicators")}
-            className={`flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded text-[11.5px] font-medium transition ${
-              openMenu === "indicators"
-                ? "bg-tv-hover text-tv-fg"
-                : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
-            }`}
-            title="Indicators & Overlays"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Indicators</span>
-            <span className="px-1.5 py-0.2 rounded bg-tv-elev border border-tv-border text-[10px] font-mono text-tv-fg-secondary">
-              {activeIndicatorCount}
-            </span>
-          </button>
-
-          {openMenu === "indicators" && (
-            <div className="tv-popover fixed inset-x-3 top-[80px] max-h-[70dvh] overflow-y-auto sm:inset-x-auto sm:absolute sm:top-9 sm:left-0 sm:w-80 rounded-xl p-2 z-50">
-              <div className="flex items-center justify-between px-2 py-1.5 mb-1 border-b border-tv-border">
-                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-tv-fg-muted">
-                  Indicators &amp; Overlays
-                </span>
-                <span className="text-[10px] text-tv-fg-secondary font-medium">TH-VIEW-TRADER Suite</span>
-              </div>
-              <div className="space-y-0.5">
-                {INDICATOR_ITEMS.map((item) => {
-                  const enabled = activeCell.indicators[item.key];
-                  return (
-                    <button
-                      key={item.key}
-                      onClick={() => onToggleIndicator(item.key)}
-                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition ${
-                        enabled ? "bg-tv-hover" : "hover:bg-tv-hover/60"
-                      }`}
-                    >
-                      <div className="pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[12px] font-medium text-tv-fg">{item.name}</span>
-                          <span className="px-1 py-0.2 rounded bg-tv-elev border border-tv-border text-[9px] font-semibold text-tv-fg-secondary">
-                            {item.badge}
-                          </span>
-                        </div>
-                        <p className="text-[10.5px] text-tv-fg-muted">{item.desc}</p>
-                      </div>
-                      <div
-                        className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
-                          enabled
-                            ? "bg-tv-fg border-tv-fg text-tv-bg"
-                            : "border-tv-border-strong"
-                        }`}
-                      >
-                        {enabled && <Check className="w-3 h-3 stroke-[3]" />}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
+        {/* Indicators Library Modal Trigger (Vela-style) */}
+        <button
+          onClick={() => {
+            setOpenMenu(null);
+            onOpenIndicators();
+          }}
+          className="flex items-center gap-1.5 h-7 px-2 sm:px-2.5 rounded text-[11.5px] font-medium text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg transition shrink-0"
+          title="Indicators & Overlays Library"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Indicators</span>
+          <span className="px-1.5 py-0.2 rounded bg-tv-elev border border-tv-border text-[10px] font-mono text-tv-fg-secondary">
+            {activeIndicatorCount}
+          </span>
+        </button>
 
         <div className="h-4 w-[1px] bg-tv-border mx-0.5 sm:mx-1 shrink-0" />
 

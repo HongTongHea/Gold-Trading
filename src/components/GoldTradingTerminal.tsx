@@ -5,10 +5,13 @@ import {
   Candle,
   ChartCellState,
   ChartStyle,
+  CustomPineScript,
+  DEFAULT_INDICATOR_SETTINGS,
   DrawingObject,
   DrawingPoint,
   DrawingTool,
   IndicatorConfig,
+  IndicatorSettings,
   LayoutMode,
   MarketSymbol,
   OrderBookLevel,
@@ -29,6 +32,7 @@ import {
   TIMEFRAME_SECONDS,
 } from "@/lib/marketData";
 import { DRAWING_TOOL_MAP } from "@/lib/drawingTools";
+import { parsePineHeader } from "@/lib/pineScriptEngine";
 import { TabBar } from "./TabBar";
 import { Topbar } from "./Topbar";
 import { LeftToolbar, DrawingToolIcon } from "./LeftToolbar";
@@ -36,6 +40,8 @@ import { DrawingStyleTemplate, ChartCanvas } from "./ChartCanvas";
 import { RightPanels } from "./RightPanels";
 import { BottomDrawer } from "./BottomDrawer";
 import { SymbolSearchModal } from "./SymbolSearchModal";
+import { IndicatorsModal } from "./IndicatorsModal";
+import { IndicatorSettingsModal } from "./IndicatorSettingsModal";
 import {
   REPLAY_SPEED_INTERVAL_MS,
   ReplayPosition,
@@ -66,6 +72,26 @@ interface ChartWorkspaceTab {
 }
 
 const MAX_HISTORY = 60;
+const WORKSPACE_STORAGE_KEY = "thview_trader_workspace_v1";
+
+interface PersistedWorkspace {
+  version: 1;
+  theme: ThemeMode;
+  tabs: ChartWorkspaceTab[];
+  activeTabId: string;
+  priceScaleMode: PriceScaleMode;
+  favorites: Exclude<DrawingTool, "cursor">[];
+  showFavoritesBar: boolean;
+  stayInDrawingMode: boolean;
+  magnetMode: boolean;
+  hideDrawings: boolean;
+  savedTemplates: Record<string, DrawingStyleTemplate>;
+  customMarkets: MarketSymbol[];
+  alerts: PriceAlert[];
+  rightTab: RightPanelTab;
+  customScripts?: CustomPineScript[];
+  indicatorSettings?: IndicatorSettings;
+}
 
 const NEW_TAB_SYMBOL_CYCLE: { symbol: string; timeframe: Timeframe }[] = [
   { symbol: "XAUUSD", timeframe: "15m" },
@@ -284,12 +310,18 @@ export const GoldTradingTerminal: React.FC = () => {
   const [rightTab, setRightTab] = useState<RightPanelTab>("watchlist");
   const [mobileDrawOpen, setMobileDrawOpen] = useState<boolean>(false);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [indicatorsOpen, setIndicatorsOpen] = useState<boolean>(false);
+  const [settingsIndicatorKey, setSettingsIndicatorKey] = useState<keyof IndicatorConfig | null>(null);
+  const [indicatorSettings, setIndicatorSettings] = useState<IndicatorSettings>(
+    DEFAULT_INDICATOR_SETTINGS
+  );
   const [isLive, setIsLive] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [tickCount, setTickCount] = useState<number>(0);
 
-  // On mobile viewports (< 768px), start directly on the full-width chart instead of the watchlist drawer
+  // On mobile & iPad portrait (< 1024px), start directly on the spacious chart instead of opening the watchlist drawer
   useEffect(() => {
-    if (typeof window !== "undefined" && window.innerWidth < 768) {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
       setRightTab(null);
     }
   }, []);
@@ -332,7 +364,200 @@ export const GoldTradingTerminal: React.FC = () => {
   const [customMarkets, setCustomMarkets] = useState<MarketSymbol[]>([]);
   const [seriesCache, setSeriesCache] = useState<Record<string, Candle[]>>({});
   const [alerts, setAlerts] = useState<PriceAlert[]>([]);
+  const [customScripts, setCustomScripts] = useState<CustomPineScript[]>([]);
   const seededStarterAlertsRef = useRef(false);
+  const [storageHydrated, setStorageHydrated] = useState(false);
+
+  // 1. Restore saved workspace from localStorage on client mount (SSR-safe, zero hydration mismatch)
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<PersistedWorkspace>;
+        if (Array.isArray(saved.customMarkets) && saved.customMarkets.length > 0) {
+          saved.customMarkets.forEach((m) => registerDynamicMarket(m));
+          setCustomMarkets(saved.customMarkets);
+        }
+        if (saved.theme === "obsidian" || saved.theme === "midnight" || saved.theme === "light") {
+          setTheme(saved.theme);
+        }
+        if (Array.isArray(saved.tabs) && saved.tabs.length > 0) {
+          const validTabs = saved.tabs.filter(
+            (t) => t && typeof t.id === "string" && Array.isArray(t.cells) && t.cells.length > 0
+          );
+          if (validTabs.length > 0) {
+            setTabs(validTabs);
+            if (
+              typeof saved.activeTabId === "string" &&
+              validTabs.some((t) => t.id === saved.activeTabId)
+            ) {
+              setActiveTabId(saved.activeTabId);
+            } else {
+              setActiveTabId(validTabs[0].id);
+            }
+          }
+        }
+        if (
+          saved.priceScaleMode === "normal" ||
+          saved.priceScaleMode === "percent" ||
+          saved.priceScaleMode === "log"
+        ) {
+          setPriceScaleMode(saved.priceScaleMode);
+        }
+        if (Array.isArray(saved.favorites)) {
+          setFavorites(saved.favorites);
+        }
+        if (typeof saved.showFavoritesBar === "boolean") {
+          setShowFavoritesBar(saved.showFavoritesBar);
+        }
+        if (typeof saved.stayInDrawingMode === "boolean") {
+          setStayInDrawingMode(saved.stayInDrawingMode);
+        }
+        if (typeof saved.magnetMode === "boolean") {
+          setMagnetMode(saved.magnetMode);
+        }
+        if (typeof saved.hideDrawings === "boolean") {
+          setHideDrawings(saved.hideDrawings);
+        }
+        if (saved.savedTemplates && typeof saved.savedTemplates === "object") {
+          setSavedTemplates(saved.savedTemplates);
+        }
+        if (Array.isArray(saved.alerts)) {
+          seededStarterAlertsRef.current = true;
+          setAlerts(saved.alerts);
+        }
+        if (Array.isArray(saved.customScripts)) {
+          setCustomScripts(saved.customScripts);
+        }
+        if (saved.indicatorSettings && typeof saved.indicatorSettings === "object") {
+          setIndicatorSettings({
+            ...DEFAULT_INDICATOR_SETTINGS,
+            ...saved.indicatorSettings,
+            chochSweep: {
+              ...DEFAULT_INDICATOR_SETTINGS.chochSweep,
+              ...(saved.indicatorSettings.chochSweep ?? {}),
+            },
+            smartSignals: {
+              ...DEFAULT_INDICATOR_SETTINGS.smartSignals,
+              ...(saved.indicatorSettings.smartSignals ?? {}),
+            },
+            priceActionConcepts: {
+              ...DEFAULT_INDICATOR_SETTINGS.priceActionConcepts,
+              ...(saved.indicatorSettings.priceActionConcepts ?? {}),
+            },
+            oscillatorMatrix: {
+              ...DEFAULT_INDICATOR_SETTINGS.oscillatorMatrix,
+              ...(saved.indicatorSettings.oscillatorMatrix ?? {}),
+            },
+            superTrend: {
+              ...DEFAULT_INDICATOR_SETTINGS.superTrend,
+              ...(saved.indicatorSettings.superTrend ?? {}),
+            },
+            macd: {
+              ...DEFAULT_INDICATOR_SETTINGS.macd,
+              ...(saved.indicatorSettings.macd ?? {}),
+            },
+            cvd: {
+              ...DEFAULT_INDICATOR_SETTINGS.cvd,
+              ...(saved.indicatorSettings.cvd ?? {}),
+            },
+            volumeBubbles: {
+              ...DEFAULT_INDICATOR_SETTINGS.volumeBubbles,
+              ...(saved.indicatorSettings.volumeBubbles ?? {}),
+            },
+            msFibQuarters: {
+              ...DEFAULT_INDICATOR_SETTINGS.msFibQuarters,
+              ...(saved.indicatorSettings.msFibQuarters ?? {}),
+            },
+            nyOpens: {
+              ...DEFAULT_INDICATOR_SETTINGS.nyOpens,
+              ...(saved.indicatorSettings.nyOpens ?? {}),
+            },
+            emaRibbon: {
+              ...DEFAULT_INDICATOR_SETTINGS.emaRibbon,
+              ...(saved.indicatorSettings.emaRibbon ?? {}),
+            },
+            bollinger: {
+              ...DEFAULT_INDICATOR_SETTINGS.bollinger,
+              ...(saved.indicatorSettings.bollinger ?? {}),
+            },
+            donchian: {
+              ...DEFAULT_INDICATOR_SETTINGS.donchian,
+              ...(saved.indicatorSettings.donchian ?? {}),
+            },
+            sma200: {
+              ...DEFAULT_INDICATOR_SETTINGS.sma200,
+              ...(saved.indicatorSettings.sma200 ?? {}),
+            },
+            rsi: {
+              ...DEFAULT_INDICATOR_SETTINGS.rsi,
+              ...(saved.indicatorSettings.rsi ?? {}),
+            },
+            vrvp: {
+              ...DEFAULT_INDICATOR_SETTINGS.vrvp,
+              ...(saved.indicatorSettings.vrvp ?? {}),
+            },
+            properties: {
+              ...DEFAULT_INDICATOR_SETTINGS.properties,
+              ...(saved.indicatorSettings.properties ?? {}),
+            },
+          });
+        }
+        if (window.innerWidth >= 1024 && saved.rightTab !== undefined) {
+          setRightTab(saved.rightTab);
+        }
+      }
+    } catch {
+      // Ignore corrupt storage and continue with clean defaults
+    } finally {
+      setStorageHydrated(true);
+    }
+  }, []);
+
+  // 2. Auto-save every workspace change cleanly to localStorage so refresh preserves all edits
+  useEffect(() => {
+    if (!storageHydrated) return;
+    try {
+      const payload: PersistedWorkspace = {
+        version: 1,
+        theme,
+        tabs,
+        activeTabId,
+        priceScaleMode,
+        favorites,
+        showFavoritesBar,
+        stayInDrawingMode,
+        magnetMode,
+        hideDrawings,
+        savedTemplates,
+        customMarkets,
+        alerts,
+        rightTab,
+        customScripts,
+        indicatorSettings,
+      };
+      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota errors in private browsing modes
+    }
+  }, [
+    storageHydrated,
+    theme,
+    tabs,
+    activeTabId,
+    priceScaleMode,
+    favorites,
+    showFavoritesBar,
+    stayInDrawingMode,
+    magnetMode,
+    hideDrawings,
+    savedTemplates,
+    customMarkets,
+    alerts,
+    rightTab,
+    customScripts,
+    indicatorSettings,
+  ]);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -342,6 +567,49 @@ export const GoldTradingTerminal: React.FC = () => {
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
+  }, []);
+
+  const handleSaveAndApplyPineScript = useCallback(
+    (code: string, existingId?: string) => {
+      const trimmed = code.trim();
+      if (!trimmed) return;
+      const header = parsePineHeader(trimmed);
+      if (existingId) {
+        setCustomScripts((prev) =>
+          prev.map((s) =>
+            s.id === existingId
+              ? { ...s, name: header.name, version: header.version, overlay: header.overlay, code: trimmed, enabled: true }
+              : s
+          )
+        );
+      } else {
+        const next: CustomPineScript = {
+          id: `pine-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          name: header.name,
+          version: header.version,
+          overlay: header.overlay,
+          code: trimmed,
+          enabled: true,
+          createdAt: Date.now(),
+        };
+        setCustomScripts((prev) => [next, ...prev]);
+      }
+      setIndicatorsOpen(false);
+      pushToast({
+        title: `Added · ${header.name}`,
+        description: `Pine Script® v${header.version} is now live on chart and saved to My scripts`,
+        tone: "up",
+      });
+    },
+    [pushToast]
+  );
+
+  const handleToggleCustomScript = useCallback((id: string) => {
+    setCustomScripts((prev) => prev.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)));
+  }, []);
+
+  const handleDeleteCustomScript = useCallback((id: string) => {
+    setCustomScripts((prev) => prev.filter((s) => s.id !== id));
   }, []);
 
   useEffect(() => {
@@ -713,6 +981,47 @@ export const GoldTradingTerminal: React.FC = () => {
   }, [isLive, fetchRealQuotes]);
 
   const visibleSeriesSignature = visibleCells.map((c) => `${c.symbol}:${c.timeframe}`).join("|");
+
+  // Manual Refresh button: smoothly re-syncs visible candles, live quotes, and order book
+  const handleRefreshData = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    const minSpin = new Promise((resolve) => setTimeout(resolve, 480));
+    try {
+      const pairs = visibleCells.map((c) => ({ symbol: c.symbol, timeframe: c.timeframe }));
+      await Promise.all([
+        minSpin,
+        fetchRealQuotes(),
+        ...pairs.map(({ symbol, timeframe }) => fetchRealCandlesFor(symbol, timeframe, false)),
+        fetch(`/api/market/orderbook?symbol=${encodeURIComponent(activeCell.symbol)}`, {
+          cache: "no-store",
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data) return;
+            if (data.asks?.length && data.bids?.length) {
+              setLiveOrderBook({
+                asks: data.asks,
+                bids: data.bids,
+                buyPressure: data.buyPressure ?? 50,
+                source: data.source ?? "Live L2",
+              });
+            } else if (data.tiers?.length) {
+              setLiveOrderBook({
+                asks: [],
+                bids: [],
+                buyPressure: 50,
+                source: data.source ?? "Institutional Spot BBO",
+                tiers: data.tiers,
+              });
+            }
+          })
+          .catch(() => {}),
+      ]);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, visibleCells, fetchRealQuotes, fetchRealCandlesFor, activeCell.symbol]);
   useEffect(() => {
     const pairs = visibleCells.map((c) => ({ symbol: c.symbol, timeframe: c.timeframe }));
     pairs.forEach(({ symbol, timeframe }) => {
@@ -1462,6 +1771,35 @@ export const GoldTradingTerminal: React.FC = () => {
 
   const activeMarketDef = MARKET_MAP[activeCell.symbol] ?? GOLD_MARKETS[0];
 
+  // Live browser tab title synced to active symbol & real-time price (e.g. "XAUUSD 3,684.290 · TH-VIEW-TRADER")
+  const liveTabPrice = useMemo(() => {
+    if (replayMode === "active") {
+      return replayCandles[replayCurrentIndex]?.close ?? null;
+    }
+    const tickerPrice = tickers[activeCell.symbol]?.price;
+    if (typeof tickerPrice === "number" && Number.isFinite(tickerPrice) && tickerPrice > 0) {
+      return tickerPrice;
+    }
+    const lastBar = activeCandles[activeCandles.length - 1];
+    return lastBar && Number.isFinite(lastBar.close) ? lastBar.close : null;
+  }, [replayMode, replayCandles, replayCurrentIndex, tickers, activeCell.symbol, activeCandles]);
+
+  useEffect(() => {
+    if (liveTabPrice != null && liveTabPrice > 0) {
+      const tabDecimals =
+        activeCell.symbol === "XAUUSD"
+          ? 3
+          : activeMarketDef.decimals ?? (liveTabPrice < 10 ? 4 : 2);
+      const formattedPrice = liveTabPrice.toLocaleString("en-US", {
+        minimumFractionDigits: tabDecimals,
+        maximumFractionDigits: tabDecimals,
+      });
+      document.title = `${activeCell.symbol} ${formattedPrice} · TH-VIEW-TRADER`;
+    } else {
+      document.title = `${activeCell.symbol} · TH-VIEW-TRADER`;
+    }
+  }, [activeCell.symbol, activeMarketDef.decimals, liveTabPrice]);
+
   const tabBarItems = useMemo(
     () =>
       tabs.map((t) => {
@@ -1485,6 +1823,8 @@ export const GoldTradingTerminal: React.FC = () => {
         isLive={isLive}
         feedStatus={feedStatus}
         feedSourceLabel={feedSourceLabel}
+        isRefreshing={isRefreshing}
+        onRefreshData={handleRefreshData}
         onSelectTab={handleSelectWorkspaceTab}
         onAddTab={handleAddWorkspaceTab}
         onCloseTab={handleCloseWorkspaceTab}
@@ -1500,6 +1840,7 @@ export const GoldTradingTerminal: React.FC = () => {
         replayMode={replayMode}
         onToggleReplay={handleToggleReplay}
         onOpenSearch={() => setSearchOpen(true)}
+        onOpenIndicators={() => setIndicatorsOpen(true)}
         onChangeTimeframe={handleChangeTimeframe}
         onChangeChartStyle={handleChangeChartStyle}
         onToggleIndicator={handleToggleIndicator}
@@ -1607,6 +1948,7 @@ export const GoldTradingTerminal: React.FC = () => {
                   candles={cellCandles}
                   sourceLabel={seriesSources[key]}
                   isLoading={Boolean(loadingKeys[key] && cellCandles.length === 0)}
+                  isRefreshing={isRefreshing || Boolean(loadingKeys[key])}
                   isActive={isActiveCell}
                   isMultiLayout={layoutMode !== "1x1"}
                   theme={theme}
@@ -1618,6 +1960,10 @@ export const GoldTradingTerminal: React.FC = () => {
                   hideDrawings={hideDrawings}
                   selectedDrawingId={isActiveCell ? selectedDrawingId : null}
                   savedTemplates={savedTemplates}
+                  customScripts={customScripts}
+                  indicatorSettings={indicatorSettings}
+                  onToggleCustomScript={handleToggleCustomScript}
+                  onOpenIndicatorSettings={setSettingsIndicatorKey}
                   replayMode={isActiveCell ? replayMode : "off"}
                   replayCutIndex={isActiveCell ? replayCutIndex : undefined}
                   replayPosition={isActiveCell ? replayPosition : null}
@@ -1647,6 +1993,7 @@ export const GoldTradingTerminal: React.FC = () => {
                       setActiveTool("cursor");
                     }
                   }}
+                  onExitDrawingTool={() => setActiveTool("cursor")}
                   onToggleIndicator={(indKey) => {
                     setCells((prev) =>
                       prev.map((c) =>
@@ -1655,6 +2002,47 @@ export const GoldTradingTerminal: React.FC = () => {
                           : c
                       )
                     );
+                  }}
+                  onToggleIndicatorVisibility={(indKey) => {
+                    setCells((prev) =>
+                      prev.map((c) =>
+                        c.id === cell.id
+                          ? {
+                              ...c,
+                              hiddenIndicators: {
+                                ...(c.hiddenIndicators ?? {}),
+                                [indKey]: !(c.hiddenIndicators?.[indKey] ?? false),
+                              },
+                            }
+                          : c
+                      )
+                    );
+                  }}
+                  onQuickAddAlert={(price) => {
+                    const lastClose =
+                      cellCandles.length > 0
+                        ? cellCandles[cellCandles.length - 1].close
+                        : tickers[cell.symbol]?.price ?? price;
+                    const condition = price >= lastClose ? "above" : "below";
+                    const decimals = MARKET_MAP[cell.symbol]?.decimals ?? 2;
+                    const rounded = roundTo(price, decimals);
+                    setAlerts((prev) => [
+                      {
+                        id: `al-${Date.now()}`,
+                        symbol: cell.symbol,
+                        condition,
+                        price: rounded,
+                        note: `Added from chart price scale`,
+                        active: true,
+                        createdAt: Date.now(),
+                      },
+                      ...prev,
+                    ]);
+                    pushToast({
+                      title: `Alert Set · ${cell.symbol}`,
+                      description: `Trigger when price crosses ${condition} ${rounded.toFixed(decimals)}`,
+                      tone: "gold",
+                    });
                   }}
                 />
               );
@@ -1703,6 +2091,8 @@ export const GoldTradingTerminal: React.FC = () => {
               activeRange={activeRange}
               priceScaleMode={priceScaleMode}
               feedSourceLabel={feedSourceLabel}
+              isRefreshing={isRefreshing}
+              onRefreshData={handleRefreshData}
               onSelectRange={(preset) => {
                 setActiveRange(preset.id);
                 handleChangeTimeframe(preset.timeframe);
@@ -1862,6 +2252,34 @@ export const GoldTradingTerminal: React.FC = () => {
         ]}
         onSelectSymbol={handleSelectSearchedSymbol}
         onAddToWatchlist={handleAddSearchedToWatchlist}
+      />
+
+      {/* 5b. Vela-Style Indicators Library Modal */}
+      <IndicatorsModal
+        open={indicatorsOpen}
+        indicators={activeCell.indicators}
+        customScripts={customScripts}
+        onToggleIndicator={handleToggleIndicator}
+        onOpenIndicatorSettings={(key) => setSettingsIndicatorKey(key)}
+        onPutPineScript={handleSaveAndApplyPineScript}
+        onToggleCustomScript={handleToggleCustomScript}
+        onDeleteCustomScript={handleDeleteCustomScript}
+        onClose={() => setIndicatorsOpen(false)}
+      />
+
+      {/* 5c. Vela-Style Indicator Settings Modal (Inputs, Reset defaults, Cancel, OK) */}
+      <IndicatorSettingsModal
+        indicatorKey={settingsIndicatorKey}
+        settings={indicatorSettings}
+        onSave={(next) => {
+          setIndicatorSettings(next);
+          pushToast({
+            title: "Indicator Settings Saved",
+            description: "Updated parameters applied to live chart",
+            tone: "up",
+          });
+        }}
+        onClose={() => setSettingsIndicatorKey(null)}
       />
 
       {/* 6. Floating Toast Notifications */}

@@ -4,8 +4,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DrawingTool } from "@/types/trading";
 import {
   ALL_DRAWING_TOOLS,
+  DRAWING_TOOL_DESCRIPTIONS,
   DRAWING_TOOL_GROUPS,
   DRAWING_TOOL_MAP,
+  DrawingToolDef,
   DrawingToolGroupId,
 } from "@/lib/drawingTools";
 import { Search, Star, Magnet, Eye, EyeOff, PenTool } from "lucide-react";
@@ -457,6 +459,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 }) => {
   const [openGroupId, setOpenGroupId] = useState<DrawingToolGroupId | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [hoveredTool, setHoveredTool] = useState<{ tool: DrawingToolDef; top: number } | null>(null);
   const [lastUsedByGroup, setLastUsedByGroup] = useState<
     Record<DrawingToolGroupId, Exclude<DrawingTool, "cursor">>
   >({
@@ -469,7 +472,12 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
   });
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setHoveredTool(null);
+  }, [openGroupId, searchQuery]);
 
   // Close flyout on outside click or Escape
   useEffect(() => {
@@ -525,6 +533,11 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
     return Array.from(grouped.entries()).map(([title, tools]) => ({ title, tools }));
   }, [activeGroup, searchQuery]);
 
+  const totalVisibleTools = useMemo(
+    () => displayedSections.reduce((acc, sec) => acc + sec.tools.length, 0),
+    [displayedSections]
+  );
+
   const handlePickTool = (tool: Exclude<DrawingTool, "cursor">) => {
     const def = DRAWING_TOOL_MAP[tool];
     if (def) {
@@ -539,8 +552,8 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
 
   return (
     <div ref={wrapperRef} className="relative h-full shrink-0 z-30 select-none">
-      {/* Left Vertical Rail (46px charcoal rail) */}
-      <aside className="w-[46px] h-full flex flex-col items-center justify-between py-2 bg-tv-surface border-r border-tv-border">
+      {/* Left Vertical Rail (46px charcoal rail, scrollable on compact mobile/iPad landscape) */}
+      <aside className="w-[46px] h-full flex flex-col items-center justify-between py-2 bg-tv-surface border-r border-tv-border overflow-y-auto no-scrollbar">
         {/* Top Drawing Groups */}
         <div className="flex flex-col items-center gap-0.5 w-full px-1">
           {/* Cursor / Crosshair */}
@@ -574,7 +587,13 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
                     } else {
                       setOpenGroupId(group.id);
                       setSearchQuery("");
-                      setTimeout(() => searchInputRef.current?.focus(), 30);
+                      if (
+                        typeof window !== "undefined" &&
+                        window.innerWidth >= 1024 &&
+                        window.matchMedia("(pointer: fine)").matches
+                      ) {
+                        setTimeout(() => searchInputRef.current?.focus(), 30);
+                      }
                     }
                   }}
                   title={group.label}
@@ -704,120 +723,160 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
         </div>
       </aside>
 
-      {/* Flyout Tool Drawer */}
+      {/* Flyout Tool Drawer + Vela Hover Description Card */}
       {openGroupId && (
         <div
-          className="tv-popover absolute top-1 left-[50px] w-[294px] rounded-xl overflow-hidden flex flex-col z-50"
-          style={{ maxHeight: "calc(100vh - 96px)" }}
+          ref={flyoutRef}
+          onTouchStart={(e) => e.stopPropagation()}
+          onMouseLeave={() => setHoveredTool(null)}
+          className="absolute top-1 left-[50px] z-50 flex items-start"
         >
-          {/* Search Input Header */}
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-tv-border bg-tv-surface">
-            <Search className="w-[15px] h-[15px] text-tv-fg-muted shrink-0" />
-            <input
-              ref={searchInputRef}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search tools..."
-              className="w-full bg-transparent text-[13px] text-tv-fg placeholder:text-tv-fg-muted outline-none"
-            />
+          <div
+            className="tv-popover w-[min(294px,calc(100vw-58px))] rounded-xl overflow-hidden flex flex-col"
+            style={{ maxHeight: "calc(100vh - 104px)" }}
+          >
+            {/* Search Input Header */}
+            <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-tv-border bg-tv-surface">
+              <Search className="w-[15px] h-[15px] text-tv-fg-muted shrink-0" />
+              <input
+                ref={searchInputRef}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search tools..."
+                className="w-full bg-transparent text-[13px] text-tv-fg placeholder:text-tv-fg-muted outline-none"
+              />
+            </div>
+
+            {/* Categorized Tool List */}
+            <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3 bg-tv-surface">
+              {displayedSections.map((sec) => (
+                <div key={sec.title}>
+                  {/* Section Header + Divider + Count Badge */}
+                  <div className="flex items-center px-1.5 mb-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-tv-fg-muted">
+                      {sec.title}
+                    </span>
+                    <div className="flex-1 h-[1px] bg-tv-border mx-2.5" />
+                    <span className="min-w-[26px] h-[20px] px-1.5 rounded-[5px] border border-tv-border-strong bg-tv-elev text-[10.5px] font-medium text-tv-fg-secondary flex items-center justify-center tabular-nums">
+                      {sec.tools.length}
+                    </span>
+                  </div>
+
+                  {/* Tool Rows */}
+                  <div className="space-y-0.5">
+                    {sec.tools.map((tool) => {
+                      const isActive = activeTool === tool.id;
+                      const isFav = favorites.includes(tool.id);
+
+                      return (
+                        <div
+                          key={tool.id}
+                          onClick={() => handlePickTool(tool.id)}
+                          onMouseEnter={(e) => {
+                            const rowRect = e.currentTarget.getBoundingClientRect();
+                            const flyRect = flyoutRef.current?.getBoundingClientRect();
+                            const relTop = flyRect ? rowRect.top - flyRect.top : 48;
+                            setHoveredTool({ tool, top: Math.max(8, relTop - 6) });
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              handlePickTool(tool.id);
+                            }
+                          }}
+                          className={`group flex items-center justify-between gap-2 px-2 py-2 sm:py-1.5 rounded-lg cursor-pointer transition ${
+                            isActive
+                              ? "bg-tv-hover text-tv-fg"
+                              : "text-tv-fg-secondary hover:bg-tv-hover active:bg-tv-hover hover:text-tv-fg"
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            {/* Rounded Icon Tile */}
+                            <span
+                              className={`w-[30px] h-[30px] rounded-[7px] border flex items-center justify-center shrink-0 transition ${
+                                isActive
+                                  ? "bg-tv-active border-tv-border-strong text-tv-fg"
+                                  : "bg-tv-elev border-tv-border text-tv-fg-secondary group-hover:text-tv-fg group-hover:border-tv-border-strong"
+                              }`}
+                            >
+                              <DrawingToolIcon tool={tool.id} className="w-[16px] h-[16px]" />
+                            </span>
+                            <span className="text-[13px] truncate">{tool.label}</span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {tool.shortcutKeys && (
+                              <div className="flex items-center gap-1 mr-0.5">
+                                {tool.shortcutKeys.map((k) => (
+                                  <kbd key={k} className="tv-kbd">
+                                    {k}
+                                  </kbd>
+                                ))}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleFavorite(tool.id);
+                              }}
+                              title={isFav ? "Remove from Favorites" : "Add to Favorites"}
+                              className={`p-1 rounded transition ${
+                                isFav
+                                  ? "text-amber-400 opacity-100"
+                                  : "text-tv-fg-muted opacity-0 group-hover:opacity-100 hover:text-tv-fg"
+                              }`}
+                            >
+                              <Star
+                                className="w-[14px] h-[14px]"
+                                fill={isFav ? "currentColor" : "none"}
+                              />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              {displayedSections.length === 0 && (
+                <div className="py-8 text-center text-[12px] text-tv-fg-muted">
+                  No drawing tools match &ldquo;{searchQuery}&rdquo;
+                </div>
+              )}
+            </div>
+
+            {/* Vela-Style Footer Tool Count */}
+            <div className="shrink-0 px-3.5 py-2 border-t border-tv-border bg-tv-surface text-[11px] text-tv-fg-muted flex items-center justify-between">
+              <span>
+                {totalVisibleTools} {totalVisibleTools === 1 ? "tool" : "tools"}
+              </span>
+            </div>
           </div>
 
-          {/* Categorized Tool List */}
-          <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3 bg-tv-surface">
-            {displayedSections.map((sec) => (
-              <div key={sec.title}>
-                {/* Section Header + Divider + Count Badge */}
-                <div className="flex items-center px-1.5 mb-2">
-                  <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-tv-fg-muted">
-                    {sec.title}
-                  </span>
-                  <div className="flex-1 h-[1px] bg-tv-border mx-2.5" />
-                  <span className="min-w-[26px] h-[20px] px-1.5 rounded-[5px] border border-tv-border-strong bg-tv-elev text-[10.5px] font-medium text-tv-fg-secondary flex items-center justify-center tabular-nums">
-                    {sec.tools.length}
-                  </span>
-                </div>
-
-                {/* Tool Rows */}
-                <div className="space-y-0.5">
-                  {sec.tools.map((tool) => {
-                    const isActive = activeTool === tool.id;
-                    const isFav = favorites.includes(tool.id);
-
-                    return (
-                      <div
-                        key={tool.id}
-                        onClick={() => handlePickTool(tool.id)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            handlePickTool(tool.id);
-                          }
-                        }}
-                        className={`group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition ${
-                          isActive
-                            ? "bg-tv-hover text-tv-fg"
-                            : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          {/* Rounded Icon Tile */}
-                          <span
-                            className={`w-[30px] h-[30px] rounded-[7px] border flex items-center justify-center shrink-0 transition ${
-                              isActive
-                                ? "bg-tv-active border-tv-border-strong text-tv-fg"
-                                : "bg-tv-elev border-tv-border text-tv-fg-secondary group-hover:text-tv-fg group-hover:border-tv-border-strong"
-                            }`}
-                          >
-                            <DrawingToolIcon tool={tool.id} className="w-[16px] h-[16px]" />
-                          </span>
-                          <span className="text-[13px] truncate">{tool.label}</span>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {tool.shortcutKeys && (
-                            <div className="flex items-center gap-1 mr-0.5">
-                              {tool.shortcutKeys.map((k) => (
-                                <kbd key={k} className="tv-kbd">
-                                  {k}
-                                </kbd>
-                              ))}
-                            </div>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleFavorite(tool.id);
-                            }}
-                            title={isFav ? "Remove from Favorites" : "Add to Favorites"}
-                            className={`p-1 rounded transition ${
-                              isFav
-                                ? "text-amber-400 opacity-100"
-                                : "text-tv-fg-muted opacity-0 group-hover:opacity-100 hover:text-tv-fg"
-                            }`}
-                          >
-                            <Star
-                              className="w-[14px] h-[14px]"
-                              fill={isFav ? "currentColor" : "none"}
-                            />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+          {/* Vela Hover Description Card beside the Flyout (desktop / iPad) */}
+          {hoveredTool && (
+            <div
+              style={{ top: `${hoveredTool.top}px` }}
+              className="hidden md:block pointer-events-none absolute left-[calc(100%+8px)] w-[232px] rounded-xl p-3 tv-popover bg-tv-surface/98 shadow-2xl space-y-2"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="w-[26px] h-[26px] rounded-[6px] border border-tv-border-strong bg-tv-elev text-tv-fg flex items-center justify-center shrink-0">
+                  <DrawingToolIcon tool={hoveredTool.tool.id} className="w-[14px] h-[14px]" />
+                </span>
+                <span className="text-[13px] font-semibold text-tv-fg leading-tight">
+                  {hoveredTool.tool.label}
+                </span>
               </div>
-            ))}
-
-            {displayedSections.length === 0 && (
-              <div className="py-8 text-center text-[12px] text-tv-fg-muted">
-                No drawing tools match &ldquo;{searchQuery}&rdquo;
-              </div>
-            )}
-          </div>
+              <p className="text-[12px] leading-[1.45] text-tv-fg-secondary">
+                {hoveredTool.tool.description ?? DRAWING_TOOL_DESCRIPTIONS[hoveredTool.tool.id]}
+              </p>
+            </div>
+          )}
         </div>
       )}
     </div>
