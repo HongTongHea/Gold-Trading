@@ -491,8 +491,18 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     [candles, cell.indicators.smartSignals, smartTrail.points, effectiveSensitivity]
   );
   const displayedSetup = useMemo(
-    () => (cell.indicators.tradeLevels ? computeLiveSignalSetup(candles, market.decimals) : null),
-    [candles, cell.indicators.tradeLevels, market.decimals]
+    () =>
+      cell.indicators.tradeLevels
+        ? computeLiveSignalSetup(candles, market.decimals, {
+            atrLength: indicatorSettings.tradeLevels.atrLength,
+            stopAtrMult: indicatorSettings.tradeLevels.stopAtrMult,
+            tp1RR: indicatorSettings.tradeLevels.tp1RR,
+            tp2RR: indicatorSettings.tradeLevels.tp2RR,
+            tp3RR: indicatorSettings.tradeLevels.tp3RR,
+            autoReenterOnExit: indicatorSettings.tradeLevels.autoReenterOnExit,
+          })
+        : null,
+    [candles, cell.indicators.tradeLevels, market.decimals, indicatorSettings.tradeLevels]
   );
   const orderBlocks = useMemo(
     () => (cell.indicators.orderBlocks ? computeOrderBlocks(candles) : []),
@@ -931,7 +941,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     ctx.clip();
 
     // 3. Order Blocks
-    if (cell.indicators.orderBlocks && orderBlocks.length > 0) {
+    if (isIndVisible("orderBlocks") && orderBlocks.length > 0) {
       for (const ob of orderBlocks) {
         const x1 = indexToX(ob.startIndex);
         const yTop = priceToY(ob.top);
@@ -1488,7 +1498,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // 4. Volume Histogram
-    if (cell.indicators.volume) {
+    if (isIndVisible("volume")) {
       const volMaxH = mainH * 0.15;
       const w = Math.max(1.5, barWidth * 0.62);
       for (let i = firstIdx; i <= lastIdx; i++) {
@@ -1503,7 +1513,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // 5. Bollinger Bands
-    if (cell.indicators.bollinger && bollinger) {
+    if (isIndVisible("bollinger") && bollinger) {
       ctx.beginPath();
       let started = false;
       for (let i = firstIdx; i <= lastIdx; i++) {
@@ -1555,7 +1565,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // 6. Vela Smart Trail Cloud (Dynamic Blue Bullish / Crimson Bearish Trailing Ribbon)
-    if (cell.indicators.smartSignals && indicatorSettings.smartSignals.showSmartTrail && smartTrail.points.length > 1) {
+    if (isIndVisible("smartSignals") && indicatorSettings.smartSignals.showSmartTrail && smartTrail.points.length > 1) {
       const trailPts = smartTrail.points;
       let segStart = Math.max(firstIdx, 0);
 
@@ -1616,7 +1626,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // 6b. EMA 20 / 50 Trend Cloud
-    if (cell.indicators.emaRibbon && ema20.length && ema50.length) {
+    if (isIndVisible("emaRibbon") && ema20.length && ema50.length) {
       if (indicatorSettings.emaRibbon.showCloudFill) {
         for (let i = Math.max(firstIdx, 1); i <= lastIdx; i++) {
           const a0 = ema20[i - 1];
@@ -1705,7 +1715,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
         const isUp = c.close >= c.open;
         const regime =
-          cell.indicators.smartSignals && indicatorSettings.smartSignals.showCandleColoring
+          isIndVisible("smartSignals") && indicatorSettings.smartSignals.showCandleColoring
             ? smartTrail.points[i]?.candleRegime
             : undefined;
         const color =
@@ -1743,7 +1753,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // 8. Vela-Style Signals & Overlays (House-Shaped ▲+ / ▲ / ▼+ / ▼ Badges + Subtle × Exit Markers)
-    if (cell.indicators.smartSignals) {
+    if (isIndVisible("smartSignals")) {
       // 8a. Subtle contrarian/exhaustion × exit micro-markers
       if (indicatorSettings.smartSignals.showExitMarkers) for (const mk of smartTrail.exitMarkers) {
         if (mk.index < firstIdx || mk.index > lastIdx) continue;
@@ -1814,9 +1824,39 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       }
     }
 
-    // 8b. Real-Time Signal Entry, Position (BUY / SELL), TP1/TP2/TP3 & Stop Loss Levels
-    if (cell.indicators.tradeLevels && displayedSetup) {
+    // 8b. Real-Time Backtester & Active Signal Entry / TP1-TP3 / Stop Loss Levels
+    if (isIndVisible("tradeLevels") && displayedSetup) {
       const setup = displayedSetup;
+      const tlCfg = indicatorSettings.tradeLevels;
+
+      // Historical closed backtester trade markers (TP3 Win / SL Loss auto-closed)
+      if (tlCfg.showHistoryMarks && setup.backtest.closedTrades.length > 0) {
+        for (const tr of setup.backtest.closedTrades) {
+          if (tr.exitIndex < firstIdx || tr.exitIndex > lastIdx) continue;
+          const ex = indexToX(tr.exitIndex);
+          const ey = priceToY(tr.exitPrice);
+          if (ey < 14 || ey > mainH - 14) continue;
+          const isWin = tr.outcome === "win";
+          const tag = isWin
+            ? `${tr.exitReason} +${tr.rMultiple.toFixed(1)}R`
+            : `SL ${tr.rMultiple.toFixed(1)}R`;
+          ctx.save();
+          ctx.font = "700 8.5px JetBrains Mono, monospace";
+          const tw = ctx.measureText(tag).width + 8;
+          const yOff = tr.side === "buy" ? (isWin ? -12 : 12) : isWin ? 12 : -12;
+          const cy = Math.max(12, Math.min(mainH - 12, ey + yOff));
+          ctx.fillStyle = isWin ? "rgba(8, 153, 129, 0.90)" : "rgba(242, 54, 69, 0.88)";
+          ctx.beginPath();
+          ctx.roundRect(ex - tw / 2, cy - 7.5, tw, 15, 3);
+          ctx.fill();
+          ctx.fillStyle = "#ffffff";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tag, ex, cy + 0.5);
+          ctx.restore();
+        }
+      }
+
       const startX = Math.max(0, Math.min(plotW - 40, indexToX(setup.entryIndex)));
       const entryY = priceToY(setup.entryPrice);
       const slY = priceToY(setup.stopLoss);
@@ -1826,11 +1866,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       const isBuyPos = setup.side === "buy";
 
       // Subtle shaded Risk (red) & Reward (green) position zones from Entry to right edge
-      const rewardTargetY = Math.max(0, Math.min(mainH, tp2Y));
+      const rewardTargetY = Math.max(0, Math.min(mainH, tp3Y));
       const riskTargetY = Math.max(0, Math.min(mainH, slY));
       const clampedEntryY = Math.max(0, Math.min(mainH, entryY));
 
-      ctx.fillStyle = "rgba(8, 153, 129, 0.075)";
+      ctx.fillStyle = "rgba(8, 153, 129, 0.07)";
       ctx.fillRect(
         startX,
         Math.min(clampedEntryY, rewardTargetY),
@@ -1838,7 +1878,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         Math.abs(rewardTargetY - clampedEntryY)
       );
 
-      ctx.fillStyle = "rgba(242, 54, 69, 0.075)";
+      ctx.fillStyle = "rgba(242, 54, 69, 0.07)";
       ctx.fillRect(
         startX,
         Math.min(clampedEntryY, riskTargetY),
@@ -1858,7 +1898,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
         ctx.save();
         ctx.strokeStyle = color;
-        ctx.lineWidth = dashed ? 1.25 : 1.6;
+        ctx.lineWidth = dashed ? 1.2 : 1.55;
         if (dashed) ctx.setLineDash([5, 4]);
         ctx.beginPath();
         ctx.moveTo(startX, py);
@@ -1866,7 +1906,6 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Keep label pills below the top-left OHLC legend area so text never overlaps
         if (py >= 52 && py <= mainH - 12) {
           ctx.font = "700 9.5px JetBrains Mono, monospace";
           const tw = ctx.measureText(label).width;
@@ -1898,12 +1937,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.restore();
       };
 
-      // Entry level (solid line + glowing dot on entry candle)
+      const showP = tlCfg.showPriceOnLines;
       const entryColor = isBuyPos ? "#089981" : "#f23645";
       drawSignalLevel(
         entryY,
         entryColor,
-        `${isBuyPos ? "BUY" : "SELL"} ENTRY · ${formatPrice(setup.entryPrice, market.decimals)}`,
+        showP
+          ? `${isBuyPos ? "BUY" : "SELL"} ENTRY · ${formatPrice(setup.entryPrice, market.decimals)}`
+          : `${isBuyPos ? "BUY" : "SELL"} ENTRY`,
         false,
         true
       );
@@ -1925,37 +1966,42 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.restore();
       }
 
-      // Take Profit Levels (TP1, TP2, TP3) with live $ profit preview
-      const fmtGain = (pts: number) =>
-        `+${formatCurrency(roundTo(pts, 2))}`;
-
       drawSignalLevel(
         tp1Y,
         setup.tp1Hit ? "#10b981" : "#089981",
-        `TP1 · ${formatPrice(setup.tp1, market.decimals)} (${fmtGain(setup.tp1Gain)})${setup.tp1Hit ? " ✓" : ""}`,
+        showP
+          ? `TP1 (${tlCfg.tp1RR}R) · ${formatPrice(setup.tp1, market.decimals)}${setup.tp1Hit ? " ✓" : ""}`
+          : `TP1 (${tlCfg.tp1RR}R)${setup.tp1Hit ? " ✓" : ""}`,
         true,
         setup.tp1Hit
       );
       drawSignalLevel(
         tp2Y,
         setup.tp2Hit ? "#10b981" : "#089981",
-        `TP2 · ${formatPrice(setup.tp2, market.decimals)} (${fmtGain(setup.tp2Gain)})${setup.tp2Hit ? " ✓" : ""}`,
+        showP
+          ? `TP2 (${tlCfg.tp2RR}R) · ${formatPrice(setup.tp2, market.decimals)}${setup.tp2Hit ? " ✓" : ""}`
+          : `TP2 (${tlCfg.tp2RR}R)${setup.tp2Hit ? " ✓" : ""}`,
         true,
         setup.tp2Hit
       );
       drawSignalLevel(
         tp3Y,
         setup.tp3Hit ? "#10b981" : "#089981",
-        `TP3 · ${formatPrice(setup.tp3, market.decimals)} (${fmtGain(setup.tp3Gain)})${setup.tp3Hit ? " ✓" : ""}`,
+        showP
+          ? `TP3 (${tlCfg.tp3RR}R) · ${formatPrice(setup.tp3, market.decimals)}${setup.tp3Hit ? " ✓" : ""}`
+          : `TP3 (${tlCfg.tp3RR}R)${setup.tp3Hit ? " ✓" : ""}`,
         true,
         setup.tp3Hit
       );
 
-      // Stop Loss Level (SL)
       drawSignalLevel(
         slY,
         "#f23645",
-        `${setup.slHit ? "SL HIT" : "SL"} · ${formatPrice(setup.stopLoss, market.decimals)}`,
+        showP
+          ? `${setup.slHit ? "SL HIT" : "SL"} · ${formatPrice(setup.stopLoss, market.decimals)}`
+          : setup.slHit
+            ? "SL HIT"
+            : "SL",
         true,
         setup.slHit
       );
@@ -2497,7 +2543,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
     // Live Smart Trail Y-axis tag (like Vela's 3710.568 red/blue tag on right price axis)
     if (
-      cell.indicators.smartSignals &&
+      isIndVisible("smartSignals") &&
+      indicatorSettings.smartSignals.showSmartTrail &&
       trendDashboard?.smartTrailPrice != null
     ) {
       const stY = priceToY(trendDashboard.smartTrailPrice);
@@ -2515,8 +2562,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       }
     }
 
-    // Compact right-axis price tags for Signal Entry / TP1-TP3 / SL (avoiding overlap with live badge)
-    if (cell.indicators.tradeLevels && displayedSetup) {
+    // Right-axis price tags for Signal Entry / TP1-TP3 / SL (only when Show Prices on Chart Lines is enabled)
+    if (isIndVisible("tradeLevels") && indicatorSettings.tradeLevels.showPriceOnLines && displayedSetup) {
       const axisLevels = [
         { p: displayedSetup.tp3, color: "#089981" },
         { p: displayedSetup.tp2, color: "#089981" },
@@ -3870,7 +3917,13 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           if (cell.indicators.tradeLevels) {
             mobileIndRows.push({
               key: "tradeLevels",
-              label: displayedSetup ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Entry / TP / SL` : "Entry / TP / SL",
+              label: displayedSetup
+                ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Backtester${
+                    displayedSetup.backtest.totalTrades > 0
+                      ? ` (${displayedSetup.backtest.winRatePct.toFixed(0)}% WR)`
+                      : ""
+                  }`
+                : "Backtester · Entry / TP / SL",
               dot: displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up",
             });
           }
@@ -3900,7 +3953,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             <div
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
-              className="pointer-events-auto sm:hidden relative flex flex-col items-start gap-1"
+              onTouchEnd={(e) => e.stopPropagation()}
+              className="pointer-events-auto sm:hidden relative flex flex-col items-start gap-1 z-40"
             >
               <button
                 type="button"
@@ -4000,12 +4054,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
         {/* Vela-Style Active Indicator Legend Rows (desktop/tablet) */}
         <div className="pointer-events-auto hidden sm:flex flex-col items-start gap-1">
-          {cell.indicators.smartSignals && (
-            <div className="relative flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-tv-surface/90 border border-tv-border text-[11px] text-tv-fg-secondary">
+          {cell.indicators.smartSignals && (() => {
+            const isHidden = Boolean(cell.hiddenIndicators?.smartSignals);
+            return (
+            <div className={`relative flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-tv-surface/90 border border-tv-border text-[11px] ${isHidden ? "text-tv-fg-muted line-through opacity-70" : "text-tv-fg-secondary"}`}>
               <span className="font-medium text-tv-fg/95">
                 TH-VIEW · Signals &amp; Overlays [7.3]
               </span>
-              {trendDashboard?.smartTrailPrice != null && (
+              {!isHidden && trendDashboard?.smartTrailPrice != null && (
                 <span
                   className={`font-mono text-[10.5px] font-semibold ${
                     trendDashboard.smartTrailDir === "bull" ? "text-[#60a5fa]" : "text-[#f87171]"
@@ -4017,11 +4073,15 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
               <div className="flex items-center gap-0.5 ml-1 pl-1 border-l border-tv-border/80">
                 <button
                   type="button"
-                  onClick={() => onToggleIndicator("smartSignals")}
-                  title="Hide Signals & Overlays"
+                  onClick={() =>
+                    onToggleIndicatorVisibility
+                      ? onToggleIndicatorVisibility("smartSignals")
+                      : onToggleIndicator("smartSignals")
+                  }
+                  title={isHidden ? "Show Signals & Overlays" : "Hide Signals & Overlays"}
                   className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
                 >
-                  <Eye className="w-3 h-3" />
+                  {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                 </button>
                 <button
                   type="button"
@@ -4082,27 +4142,63 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {cell.indicators.tradeLevels && (
-              <button
-                onClick={() => onToggleIndicator("tradeLevels")}
-                className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up"
+            {cell.indicators.tradeLevels && (() => {
+              const isHidden = Boolean(cell.hiddenIndicators?.tradeLevels);
+              return (
+                <div
+                  className={`group flex items-center gap-1 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] hover:border-tv-border-strong transition ${
+                    isHidden ? "text-tv-fg-muted line-through opacity-70" : "text-tv-fg-secondary hover:text-tv-fg"
                   }`}
-                />
-                <span>
-                  {displayedSetup
-                    ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Entry / TP / SL`
-                    : "Entry / TP / SL"}
-                </span>
-                <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
-              </button>
-            )}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up"
+                    }`}
+                  />
+                  <span>
+                    {displayedSetup
+                      ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Backtester${
+                          indicatorSettings.tradeLevels.showWinRate && displayedSetup.backtest.totalTrades > 0
+                            ? ` (${displayedSetup.backtest.winRatePct.toFixed(1)}% WR)`
+                            : ""
+                        }`
+                      : "Backtester · Entry / TP / SL"}
+                  </span>
+                  {onToggleIndicatorVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleIndicatorVisibility("tradeLevels")}
+                      title={isHidden ? "Show Backtester" : "Hide Backtester"}
+                      className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                    >
+                      {isHidden ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
+                    </button>
+                  )}
+                  {onOpenIndicatorSettings && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenIndicatorSettings("tradeLevels")}
+                      title="Backtester Settings"
+                      className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
+                    >
+                      <Settings className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onToggleIndicator("tradeLevels")}
+                    title="Remove Backtester"
+                    className="p-0.5 rounded text-tv-fg-muted hover:text-tv-down transition"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              );
+            })()}
             {cell.indicators.emaRibbon && (
               <div className="group flex items-center gap-1 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition">
                 <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
@@ -4319,21 +4415,24 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         />
       )}
 
-      {/* Real-Time Active Signal Position & Take Profit HUD (Read-Only Indicator Card) */}
-      {cell.indicators.tradeLevels && displayedSetup && !isMultiLayout && (() => {
-        const liveDollarPnl = roundTo(displayedSetup.livePoints, 2);
-        const totalSpan = Math.max(displayedSetup.risk * 4, 1e-6);
+      {/* Real-Time Backtester Win Rate & Active Signal Position HUD (Auto-Closes on SL / Full TP3) */}
+      {isIndVisible("tradeLevels") && displayedSetup && !isMultiLayout && (() => {
+        const tlCfg = indicatorSettings.tradeLevels;
+        const bt = displayedSetup.backtest;
+        const totalSpan = Math.max(displayedSetup.risk * (tlCfg.tp3RR + 1), 1e-6);
         const rawProgress = ((displayedSetup.livePoints + displayedSetup.risk) / totalSpan) * 100;
         const progressPct = Math.max(0, Math.min(100, rawProgress));
+        const entryMarkPct = Math.round((1 / (tlCfg.tp3RR + 1)) * 100);
 
         return (
           <div
             onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
             className={`absolute bottom-8 sm:bottom-9 left-2 sm:left-3 z-20 rounded-xl bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl overflow-hidden text-[11px] transition-all ${
-              signalHudCollapsed ? "w-auto max-w-[calc(100%-96px)]" : "w-[232px] sm:w-[246px]"
+              signalHudCollapsed ? "w-auto max-w-[calc(100%-96px)]" : "w-[238px] sm:w-[254px]"
             }`}
           >
-            {/* Header: BUY/SELL Position Badge + Compact Live Profit (when collapsed) + Status + Collapse Toggle */}
+            {/* Header: BUY/SELL Position Badge + Live Win Rate + Status + Collapse Toggle */}
             <div
               onClick={() => setSignalHudCollapsed((v) => !v)}
               role="button"
@@ -4362,15 +4461,12 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                       ? "BUY"
                       : "SELL"
                     : displayedSetup.side === "buy"
-                      ? "BUY POSITION"
-                      : "SELL POSITION"}
+                      ? "BUY ENTRY"
+                      : "SELL ENTRY"}
                 </span>
-                {signalHudCollapsed && (
-                  <span className="font-mono text-[10.5px] text-tv-fg-secondary whitespace-nowrap">
-                    {formatPrice(displayedSetup.entryPrice, market.decimals)} ·{" "}
-                    <span className={liveDollarPnl >= 0 ? "text-tv-up font-semibold" : "text-tv-down font-semibold"}>
-                      {formatCurrency(liveDollarPnl, true)}
-                    </span>
+                {signalHudCollapsed && tlCfg.showWinRate && bt.totalTrades > 0 && (
+                  <span className="font-mono text-[10px] font-semibold text-emerald-400 whitespace-nowrap">
+                    WR {bt.winRatePct.toFixed(0)}%
                   </span>
                 )}
               </div>
@@ -4388,7 +4484,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                   {displayedSetup.status}
                 </span>
                 <span
-                  title={signalHudCollapsed ? "Expand Position Panel" : "Minimize Position Panel"}
+                  title={signalHudCollapsed ? "Expand Backtester Panel" : "Minimize Backtester Panel"}
                   className="text-tv-fg-muted hover:text-tv-fg text-[12px] leading-none px-0.5"
                 >
                   {signalHudCollapsed ? "+" : "−"}
@@ -4398,26 +4494,71 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
             {!signalHudCollapsed && (
               <div className="p-2.5 space-y-2 font-mono tabular-nums">
-                {/* Entry & Real-Time Profit */}
+                {/* Backtester Win Rate Stats Banner */}
+                {tlCfg.showWinRate && (
+                  <div className="rounded-lg bg-tv-bg/85 border border-tv-border px-2 py-1.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-[9.5px] uppercase tracking-wider text-tv-fg-muted font-semibold">
+                        Backtester Win Rate
+                      </span>
+                      <span
+                        className={`text-[12px] font-bold ${
+                          bt.winRatePct >= 50 ? "text-tv-up" : "text-amber-400"
+                        }`}
+                      >
+                        {bt.totalTrades > 0 ? `${bt.winRatePct.toFixed(1)}%` : "—"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[9.5px] text-tv-fg-secondary">
+                      <span>
+                        <span className="text-tv-up font-semibold">{bt.wins}W</span>
+                        {" · "}
+                        <span className="text-tv-down font-semibold">{bt.losses}L</span>
+                        <span className="text-tv-fg-muted"> ({bt.totalTrades})</span>
+                      </span>
+                      <span className={bt.netR >= 0 ? "text-tv-up font-semibold" : "text-tv-down font-semibold"}>
+                        {bt.netR >= 0 ? "+" : ""}
+                        {bt.netR.toFixed(1)}R · PF {bt.profitFactor.toFixed(2)}
+                      </span>
+                    </div>
+                    {bt.lastClosed && (
+                      <div className="flex items-center justify-between pt-1 border-t border-tv-border/60 text-[9px] font-sans">
+                        <span className="text-tv-fg-muted">Last closed:</span>
+                        <span
+                          className={`font-mono font-semibold ${
+                            bt.lastClosed.outcome === "win" ? "text-tv-up" : "text-tv-down"
+                          }`}
+                        >
+                          {bt.lastClosed.exitReason} ({bt.lastClosed.rMultiple >= 0 ? "+" : ""}
+                          {bt.lastClosed.rMultiple.toFixed(1)}R) → New Entry
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Active Entry R-Multiple & Percentage */}
                 <div className="grid grid-cols-2 gap-2">
                   <div className="rounded-lg bg-tv-bg/80 border border-tv-border px-2 py-1.5">
-                    <div className="font-sans text-[9.5px] text-tv-fg-muted">Entry Price</div>
-                    <div className="text-[12px] font-bold text-tv-fg mt-0.5">
-                      {formatPrice(displayedSetup.entryPrice, market.decimals)}
+                    <div className="font-sans text-[9.5px] text-tv-fg-muted">Live R:R</div>
+                    <div
+                      className={`text-[12px] font-bold mt-0.5 ${
+                        displayedSetup.liveRR >= 0 ? "text-tv-up" : "text-tv-down"
+                      }`}
+                    >
+                      {displayedSetup.liveRR >= 0 ? "+" : ""}
+                      {displayedSetup.liveRR.toFixed(2)}R
                     </div>
                   </div>
                   <div className="rounded-lg bg-tv-bg/80 border border-tv-border px-2 py-1.5">
-                    <div className="font-sans text-[9.5px] text-tv-fg-muted">Live Profit</div>
+                    <div className="font-sans text-[9.5px] text-tv-fg-muted">Move %</div>
                     <div
                       className={`text-[12px] font-bold mt-0.5 ${
-                        liveDollarPnl >= 0 ? "text-tv-up" : "text-tv-down"
+                        displayedSetup.livePct >= 0 ? "text-tv-up" : "text-tv-down"
                       }`}
                     >
-                      {formatCurrency(liveDollarPnl, true)}{" "}
-                      <span className="text-[9.5px] font-medium opacity-80">
-                        ({displayedSetup.liveRR >= 0 ? "+" : ""}
-                        {displayedSetup.liveRR.toFixed(1)}R)
-                      </span>
+                      {displayedSetup.livePct >= 0 ? "+" : ""}
+                      {displayedSetup.livePct.toFixed(2)}%
                     </div>
                   </div>
                 </div>
@@ -4432,7 +4573,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                     <span className="text-tv-up">TP3</span>
                   </div>
                   <div className="relative h-1.5 rounded-full bg-tv-elev overflow-hidden border border-tv-border">
-                    <span className="absolute left-1/4 top-0 bottom-0 w-[1.5px] bg-white/40 z-10" />
+                    <span
+                      style={{ left: `${entryMarkPct}%` }}
+                      className="absolute top-0 bottom-0 w-[1.5px] bg-white/40 z-10"
+                    />
                     <div
                       className={`h-full transition-all duration-200 ${
                         displayedSetup.livePoints >= 0 ? "bg-tv-up" : "bg-tv-down"
@@ -4440,45 +4584,15 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                       style={{ width: `${progressPct}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[9.5px] font-sans">
-                    <span className="text-tv-fg-muted">
-                      {displayedSetup.nextTpLabel === "ALL TP HIT"
-                        ? "All TP targets reached"
-                        : `Next ${displayedSetup.nextTpLabel}:`}
-                    </span>
-                    <span className="font-mono font-semibold text-tv-up">
-                      {displayedSetup.nextTpLabel === "ALL TP HIT"
-                        ? "TAKE PROFIT ✓"
-                        : `${formatPrice(displayedSetup.nextTpDistance, market.decimals)} away`}
-                    </span>
-                  </div>
                 </div>
 
-                {/* Take Profit Targets (TP1 / TP2 / TP3) & Stop Loss */}
+                {/* Clean R-Multiple Target Status (TP1 / TP2 / TP3 & SL — no price clutter) */}
                 <div className="border-t border-tv-border/80 pt-1.5 space-y-1 text-[10.5px]">
                   {(
                     [
-                      {
-                        key: "tp1",
-                        label: "TP1 (1R)",
-                        price: displayedSetup.tp1,
-                        gain: displayedSetup.tp1Gain,
-                        hit: displayedSetup.tp1Hit,
-                      },
-                      {
-                        key: "tp2",
-                        label: "TP2 (2R)",
-                        price: displayedSetup.tp2,
-                        gain: displayedSetup.tp2Gain,
-                        hit: displayedSetup.tp2Hit,
-                      },
-                      {
-                        key: "tp3",
-                        label: "TP3 (3R)",
-                        price: displayedSetup.tp3,
-                        gain: displayedSetup.tp3Gain,
-                        hit: displayedSetup.tp3Hit,
-                      },
+                      { key: "tp1", label: `TP1 (${tlCfg.tp1RR}R)`, hit: displayedSetup.tp1Hit },
+                      { key: "tp2", label: `TP2 (${tlCfg.tp2RR}R)`, hit: displayedSetup.tp2Hit },
+                      { key: "tp3", label: `Full TP3 (${tlCfg.tp3RR}R)`, hit: displayedSetup.tp3Hit },
                     ] as const
                   ).map((tp) => (
                     <div
@@ -4486,29 +4600,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                       className="flex items-center justify-between px-1 py-0.5 rounded"
                     >
                       <span className="text-tv-up">{tp.label}</span>
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-[9.5px] text-tv-up/85">
-                          +{formatCurrency(tp.gain)}
-                        </span>
-                        <span
-                          className={`font-semibold ${tp.hit ? "text-tv-up" : "text-tv-fg"}`}
-                        >
-                          {formatPrice(tp.price, market.decimals)}
-                          {tp.hit ? " ✓" : ""}
-                        </span>
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          tp.hit ? "text-tv-up" : "text-tv-fg-muted"
+                        }`}
+                      >
+                        {tp.hit ? "HIT ✓" : tp.key === "tp3" ? "Close & Re-enter" : "Active"}
                       </span>
                     </div>
                   ))}
 
                   <div className="flex items-center justify-between px-1 pt-1 border-t border-tv-border/60">
-                    <span className="text-tv-down">Stop Loss</span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="text-[9.5px] text-tv-down/85">
-                        -{formatCurrency(displayedSetup.risk)}
-                      </span>
-                      <span className="font-semibold text-tv-down">
-                        {formatPrice(displayedSetup.stopLoss, market.decimals)}
-                      </span>
+                    <span className="text-tv-down">Stop Loss (-1R)</span>
+                    <span className="text-[10px] font-semibold text-tv-down/90">
+                      Auto Close &amp; Re-enter
                     </span>
                   </div>
                 </div>
@@ -4737,7 +4842,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       )}
 
       {/* Vela-Style Bottom-Right Compact Signal Dashboard Table (Optimal Sensitivity & Trend Strength) */}
-      {cell.indicators.smartSignals &&
+      {isIndVisible("smartSignals") &&
         indicatorSettings.smartSignals.showDashboard &&
         trendDashboard &&
         !isMultiLayout &&

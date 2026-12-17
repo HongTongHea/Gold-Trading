@@ -32,7 +32,7 @@ const INDICATOR_TITLES: Record<keyof IndicatorConfig, string> = {
   sma200: "Simple Moving Average (SMA)",
   rsi: "Relative Strength Index (RSI)",
   vrvp: "Visible Range Volume Profile (VRVP)",
-  tradeLevels: "Entry / TP / SL Levels",
+  tradeLevels: "Backtester · Entry / TP / SL",
   orderBlocks: "SMC Order Blocks",
   volume: "Volume Histogram",
   vwap: "Session VWAP",
@@ -103,6 +103,19 @@ const VelaNumberRow: React.FC<{
   onChange: (next: number) => void;
 }> = ({ label, value, min = 0, max = 50000, step = 1, tip, onChange }) => {
   const [showTip, setShowTip] = useState(false);
+  const [rawText, setRawText] = useState<string>(String(value));
+
+  useEffect(() => {
+    setRawText(String(value));
+  }, [value]);
+
+  const commitVal = (n: number) => {
+    const clamped = Math.max(min, Math.min(max, n));
+    const rounded = step < 1 ? Number(clamped.toFixed(2)) : Math.round(clamped);
+    setRawText(String(rounded));
+    onChange(rounded);
+  };
+
   return (
     <div className="py-2 sm:py-1.5">
       <div className="flex flex-col gap-1.5 sm:grid sm:grid-cols-[1fr_236px] sm:items-center sm:gap-3">
@@ -112,19 +125,46 @@ const VelaNumberRow: React.FC<{
             <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            aria-label={`Decrease ${label}`}
+            onClick={() => commitVal(value - step)}
+            className="sm:hidden w-[40px] h-[40px] rounded-[8px] bg-[#1b1c22] border border-white/[0.16] active:bg-white/[0.14] text-white text-[18px] font-medium flex items-center justify-center shrink-0"
+          >
+            −
+          </button>
           <input
-            type="number"
-            value={value}
-            min={min}
-            max={max}
-            step={step}
+            type="text"
+            inputMode={step < 1 ? "decimal" : "numeric"}
+            value={rawText}
             onChange={(e) => {
-              const parsed = Number(e.target.value);
-              if (Number.isFinite(parsed)) onChange(parsed);
+              const nextStr = e.target.value;
+              setRawText(nextStr);
+              if (nextStr.trim() === "" || nextStr === "-" || nextStr.endsWith(".")) return;
+              const parsed = Number(nextStr);
+              if (Number.isFinite(parsed)) {
+                onChange(Math.max(min, Math.min(max, parsed)));
+              }
             }}
-            className="w-full sm:w-[122px] h-[40px] sm:h-[34px] px-3 sm:px-2.5 rounded-[8px] sm:rounded-[7px] bg-[#17181d] border border-white/[0.16] focus:border-white/[0.38] text-[14px] sm:text-[13px] font-mono text-white outline-none transition"
+            onBlur={() => {
+              const parsed = Number(rawText);
+              if (!Number.isFinite(parsed) || rawText.trim() === "") {
+                setRawText(String(value));
+              } else {
+                commitVal(parsed);
+              }
+            }}
+            className="w-full sm:w-[122px] h-[40px] sm:h-[34px] px-3 sm:px-2.5 rounded-[8px] sm:rounded-[7px] bg-[#17181d] border border-white/[0.16] focus:border-white/[0.38] text-[14px] sm:text-[13px] font-mono text-white text-center sm:text-left outline-none transition"
           />
+          <button
+            type="button"
+            aria-label={`Increase ${label}`}
+            onClick={() => commitVal(value + step)}
+            className="sm:hidden w-[40px] h-[40px] rounded-[8px] bg-[#1b1c22] border border-white/[0.16] active:bg-white/[0.14] text-white text-[18px] font-medium flex items-center justify-center shrink-0"
+          >
+            +
+          </button>
           <span className="hidden sm:inline-flex">
             <InfoDot tip={tip} onToggleTip={() => setShowTip((s) => !s)} />
           </span>
@@ -1220,6 +1260,100 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                 </>
               )}
 
+              {indicatorKey === "tradeLevels" && (
+                <>
+                  <SectionHeading title="BACKTESTER & ENTRY ENGINE" first />
+                  <VelaCheckbox
+                    label="Auto Close & New Entry on SL / Full TP"
+                    checked={draft.tradeLevels.autoReenterOnExit}
+                    tip="Automatically closes the trade when SL or full TP3 is hit, updates Backtester Win Rate, and opens a fresh Entry on the next signal."
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, autoReenterOnExit: checked } }))
+                    }
+                  />
+                  <VelaCheckbox
+                    label="Show Backtester Win Rate"
+                    checked={draft.tradeLevels.showWinRate}
+                    tip="Display real Win Rate %, Wins/Losses, Net R, and Profit Factor from closed historical trades."
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, showWinRate: checked } }))
+                    }
+                  />
+                  <VelaCheckbox
+                    label="Show Closed Trade Markers"
+                    checked={draft.tradeLevels.showHistoryMarks}
+                    tip="Plot compact TP3 Win and SL Loss exit badges for closed backtester trades on the chart."
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, showHistoryMarks: checked } }))
+                    }
+                  />
+                  <VelaCheckbox
+                    label="Show Price Numbers on Chart Lines"
+                    checked={draft.tradeLevels.showPriceOnLines}
+                    tip="Keep off for clean TP1/TP2/TP3/SL/ENTRY labels on chart without price clutter."
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, showPriceOnLines: checked } }))
+                    }
+                  />
+
+                  <SectionHeading title="RISK & TAKE PROFIT TARGETS" />
+                  <VelaNumberRow
+                    label="ATR Length"
+                    value={draft.tradeLevels.atrLength}
+                    min={5}
+                    max={50}
+                    tip="ATR lookback period used to size stop loss distance."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, atrLength: Math.max(5, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Stop ATR Multiplier"
+                    value={draft.tradeLevels.stopAtrMult}
+                    min={0.5}
+                    max={5}
+                    step={0.1}
+                    tip="ATR multiplier for Stop Loss distance from Entry."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, stopAtrMult: Math.max(0.5, Number(v.toFixed(2))) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="TP1 Target (R)"
+                    value={draft.tradeLevels.tp1RR}
+                    min={0.5}
+                    max={5}
+                    step={0.5}
+                    tip="Risk-to-reward multiple for TP1."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, tp1RR: Math.max(0.5, Number(v.toFixed(2))) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="TP2 Target (R)"
+                    value={draft.tradeLevels.tp2RR}
+                    min={1}
+                    max={8}
+                    step={0.5}
+                    tip="Risk-to-reward multiple for TP2."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, tp2RR: Math.max(1, Number(v.toFixed(2))) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Full TP3 Target (R)"
+                    value={draft.tradeLevels.tp3RR}
+                    min={1.5}
+                    max={12}
+                    step={0.5}
+                    tip="Full Take Profit target that closes the trade, banks full profit, and unlocks a new Entry."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, tp3RR: Math.max(1.5, Number(v.toFixed(2))) } }))
+                    }
+                  />
+                </>
+              )}
+
               {/* Generic fallback for non-parameterized overlays */}
               {!(
                 indicatorKey === "chochSweep" ||
@@ -1237,7 +1371,8 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                 indicatorKey === "donchian" ||
                 indicatorKey === "sma200" ||
                 indicatorKey === "rsi" ||
-                indicatorKey === "vrvp"
+                indicatorKey === "vrvp" ||
+                indicatorKey === "tradeLevels"
               ) && (
                 <div className="py-6 text-[13px] text-[#9ca0ae]">
                   This indicator uses automatic live candle parameters. Switch to the <strong className="text-white">Properties</strong> tab to adjust execution limits.

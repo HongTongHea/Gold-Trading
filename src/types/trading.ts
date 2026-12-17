@@ -252,6 +252,17 @@ export interface IndicatorSettings {
     bins: number;
     showPoc: boolean;
   };
+  tradeLevels: {
+    atrLength: number;
+    stopAtrMult: number;
+    tp1RR: number;
+    tp2RR: number;
+    tp3RR: number;
+    autoReenterOnExit: boolean;
+    showWinRate: boolean;
+    showHistoryMarks: boolean;
+    showPriceOnLines: boolean;
+  };
   properties: {
     maxBarsBack: number;
     maxLinesCount: number;
@@ -361,6 +372,17 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
   vrvp: {
     bins: 24,
     showPoc: true,
+  },
+  tradeLevels: {
+    atrLength: 14,
+    stopAtrMult: 1.25,
+    tp1RR: 1,
+    tp2RR: 2,
+    tp3RR: 3,
+    autoReenterOnExit: true,
+    showWinRate: true,
+    showHistoryMarks: true,
+    showPriceOnLines: false,
   },
   properties: {
     maxBarsBack: 0,

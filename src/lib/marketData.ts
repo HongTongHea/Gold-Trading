@@ -516,6 +516,29 @@ export interface LiveSignalSetup {
   nextTpPrice: number;
   nextTpDistance: number;
   status: "ACTIVE" | "TP1 HIT" | "TP2 HIT" | "TP3 HIT" | "SL HIT";
+  backtest: LiveBacktestStats;
+}
+
+export interface ClosedBacktestTrade {
+  entryIndex: number;
+  exitIndex: number;
+  side: "buy" | "sell";
+  entryPrice: number;
+  exitPrice: number;
+  exitReason: "TP3" | "TP2->SL" | "TP1->SL" | "SL";
+  outcome: "win" | "loss";
+  rMultiple: number;
+}
+
+export interface LiveBacktestStats {
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netR: number;
+  profitFactor: number;
+  lastClosed: ClosedBacktestTrade | null;
+  closedTrades: ClosedBacktestTrade[];
 }
 
 export function computeATR(candles: Candle[], period = 14): (number | null)[] {
@@ -574,133 +597,254 @@ export function computeSmartSignals(candles: Candle[]): SmartSignal[] {
 }
 
 /**
- * Computes the live real-time Buy/Sell signal setup with Entry, Stop Loss, and TP1 / TP2 / TP3
- * (1.0R / 2.0R / 3.0R) plus exact profit per unit and distance to next Take Profit target.
+ * Stateful sequential Backtester + Live Signal Engine:
+ * - Walks chronologically across all candles
+ * - Auto-closes trades immediately on Stop Loss (SL) or Full Take Profit (TP3)
+ * - Records every closed trade to compute real Win Rate %, Wins/Losses, Net R & Profit Factor
+ * - Immediately opens a fresh new Entry on the next confirmed signal after SL or Full TP close
  */
 export function computeLiveSignalSetup(
   candles: Candle[],
-  decimals = 2
+  decimals = 2,
+  opts?: {
+    atrLength?: number;
+    stopAtrMult?: number;
+    tp1RR?: number;
+    tp2RR?: number;
+    tp3RR?: number;
+    autoReenterOnExit?: boolean;
+  }
 ): LiveSignalSetup | null {
   if (candles.length < 15) return null;
 
+  const atrLen = Math.max(5, opts?.atrLength ?? 14);
+  const stopMult = Math.max(0.5, opts?.stopAtrMult ?? 1.25);
+  const tp1RR = Math.max(0.5, opts?.tp1RR ?? 1);
+  const tp2RR = Math.max(tp1RR + 0.25, opts?.tp2RR ?? 2);
+  const tp3RR = Math.max(tp2RR + 0.25, opts?.tp3RR ?? 3);
+  const autoReenter = opts?.autoReenterOnExit ?? true;
+
+  const emaFast = computeEMA(candles, 9);
+  const emaSlow = computeEMA(candles, 21);
+  const rsiSeries = computeRSI(candles, 14);
+  const atrSeries = computeATR(candles, atrLen);
   const signals = computeSmartSignals(candles);
-  const atrSeries = computeATR(candles, 14);
+  const signalAt = new Map<number, SmartSignal>();
+  for (const s of signals) signalAt.set(s.index, s);
+
   const lastIdx = candles.length - 1;
   const lastCandle = candles[lastIdx];
 
-  let side: "buy" | "sell";
-  let strong = false;
-  let entryIndex: number;
-
-  if (signals.length > 0) {
-    const latest = signals[signals.length - 1];
-    side = latest.type;
-    strong = latest.strong;
-    entryIndex = latest.index;
-  } else {
-    const emaFast = computeEMA(candles, 9);
-    const emaSlow = computeEMA(candles, 21);
-    const f = emaFast[lastIdx] ?? lastCandle.close;
-    const s = emaSlow[lastIdx] ?? lastCandle.open;
-    side = f >= s ? "buy" : "sell";
-    entryIndex = Math.max(0, lastIdx - 12);
+  interface ActiveTrade {
+    side: "buy" | "sell";
+    strong: boolean;
+    entryIndex: number;
+    entryTime: number;
+    entryPrice: number;
+    risk: number;
+    stopLoss: number;
+    tp1: number;
+    tp2: number;
+    tp3: number;
+    tp1Hit: boolean;
+    tp2Hit: boolean;
+    tp3Hit: boolean;
+    slHit: boolean;
   }
 
-  const entryBar = candles[entryIndex];
-  if (!entryBar) return null;
+  const openTradeAt = (idx: number, side: "buy" | "sell", strong: boolean): ActiveTrade => {
+    const bar = candles[idx];
+    const entryPrice = roundTo(bar.close, decimals);
+    const atrVal =
+      atrSeries[idx] ??
+      atrSeries[lastIdx] ??
+      Math.max(bar.high - bar.low, entryPrice * 0.0015);
+    const minRisk = Math.max(atrVal * (stopMult * 0.85), entryPrice * 0.0006);
+    const maxRisk = Math.max(atrVal * (stopMult * 1.55), minRisk * 1.35);
 
-  const entryPrice = roundTo(entryBar.close, decimals);
-  const atrVal =
-    atrSeries[entryIndex] ??
-    atrSeries[lastIdx] ??
-    Math.max(entryBar.high - entryBar.low, entryPrice * 0.0015);
-  const minRisk = Math.max(atrVal * 1.05, entryPrice * 0.0007);
-  const maxRisk = Math.max(atrVal * 1.85, minRisk * 1.35);
+    const lookbackStart = Math.max(0, idx - 8);
+    let swingLow = Infinity;
+    let swingHigh = -Infinity;
+    for (let k = lookbackStart; k <= idx; k++) {
+      if (candles[k].low < swingLow) swingLow = candles[k].low;
+      if (candles[k].high > swingHigh) swingHigh = candles[k].high;
+    }
 
-  const lookbackStart = Math.max(0, entryIndex - 8);
-  let swingLow = Infinity;
-  let swingHigh = -Infinity;
-  for (let i = lookbackStart; i <= entryIndex; i++) {
-    if (candles[i].low < swingLow) swingLow = candles[i].low;
-    if (candles[i].high > swingHigh) swingHigh = candles[i].high;
-  }
+    const rawRisk =
+      side === "buy"
+        ? entryPrice - swingLow + atrVal * 0.2
+        : swingHigh - entryPrice + atrVal * 0.2;
+    const risk = Math.max(minRisk, Math.min(maxRisk, rawRisk));
+    const dir = side === "buy" ? 1 : -1;
 
-  const rawRisk =
-    side === "buy"
-      ? entryPrice - swingLow + atrVal * 0.2
-      : swingHigh - entryPrice + atrVal * 0.2;
-  const risk = Math.max(minRisk, Math.min(maxRisk, rawRisk));
-  const dir = side === "buy" ? 1 : -1;
+    return {
+      side,
+      strong,
+      entryIndex: idx,
+      entryTime: bar.time,
+      entryPrice,
+      risk,
+      stopLoss: roundTo(entryPrice - dir * risk, decimals),
+      tp1: roundTo(entryPrice + dir * risk * tp1RR, decimals),
+      tp2: roundTo(entryPrice + dir * risk * tp2RR, decimals),
+      tp3: roundTo(entryPrice + dir * risk * tp3RR, decimals),
+      tp1Hit: false,
+      tp2Hit: false,
+      tp3Hit: false,
+      slHit: false,
+    };
+  };
 
-  const stopLoss = roundTo(entryPrice - dir * risk, decimals);
-  const tp1 = roundTo(entryPrice + dir * risk * 1.0, decimals);
-  const tp2 = roundTo(entryPrice + dir * risk * 2.0, decimals);
-  const tp3 = roundTo(entryPrice + dir * risk * 3.0, decimals);
+  const closedTrades: ClosedBacktestTrade[] = [];
+  let active: ActiveTrade | null = null;
+  let lastExitIdx = -10;
 
-  let tp1Hit = false;
-  let tp2Hit = false;
-  let tp3Hit = false;
-  let slHit = false;
-
-  for (let i = entryIndex + 1; i <= lastIdx; i++) {
+  const startBar = Math.min(22, Math.max(2, lastIdx - 1));
+  for (let i = startBar; i <= lastIdx; i++) {
     const c = candles[i];
-    if (side === "buy") {
-      if (c.high >= tp1) tp1Hit = true;
-      if (c.high >= tp2) tp2Hit = true;
-      if (c.high >= tp3) tp3Hit = true;
-      if (!tp1Hit && c.low <= stopLoss) slHit = true;
-    } else {
-      if (c.low <= tp1) tp1Hit = true;
-      if (c.low <= tp2) tp2Hit = true;
-      if (c.low <= tp3) tp3Hit = true;
-      if (!tp1Hit && c.high >= stopLoss) slHit = true;
+
+    // 1. Evaluate currently open trade for TP1/TP2/Full TP3 or SL exit
+    if (active && i > active.entryIndex) {
+      if (active.side === "buy") {
+        if (c.high >= active.tp1) active.tp1Hit = true;
+        if (c.high >= active.tp2) active.tp2Hit = true;
+        if (c.high >= active.tp3) active.tp3Hit = true;
+        if (c.low <= active.stopLoss) active.slHit = true;
+      } else {
+        if (c.low <= active.tp1) active.tp1Hit = true;
+        if (c.low <= active.tp2) active.tp2Hit = true;
+        if (c.low <= active.tp3) active.tp3Hit = true;
+        if (c.high >= active.stopLoss) active.slHit = true;
+      }
+
+      if (autoReenter && (active.tp3Hit || active.slHit)) {
+        if (active.tp3Hit) {
+          closedTrades.push({
+            entryIndex: active.entryIndex,
+            exitIndex: i,
+            side: active.side,
+            entryPrice: active.entryPrice,
+            exitPrice: active.tp3,
+            exitReason: "TP3",
+            outcome: "win",
+            rMultiple: roundTo(tp3RR, 2),
+          });
+        } else {
+          // SL hit: if TP2 or TP1 already hit earlier, lock partial win; otherwise full -1R loss
+          const partialReason = active.tp2Hit
+            ? "TP2->SL"
+            : active.tp1Hit
+              ? "TP1->SL"
+              : "SL";
+          const rMult = active.tp2Hit
+            ? roundTo(tp1RR, 2)
+            : active.tp1Hit
+              ? roundTo(tp1RR * 0.5, 2)
+              : -1;
+          closedTrades.push({
+            entryIndex: active.entryIndex,
+            exitIndex: i,
+            side: active.side,
+            entryPrice: active.entryPrice,
+            exitPrice: active.stopLoss,
+            exitReason: partialReason,
+            outcome: rMult > 0 ? "win" : "loss",
+            rMultiple: rMult,
+          });
+        }
+        active = null;
+        lastExitIdx = i;
+      }
+    }
+
+    // 2. If no open trade, look for a fresh Entry signal (or confirmed trend re-entry after SL/TP3 close)
+    if (!active) {
+      const sig = signalAt.get(i);
+      if (sig) {
+        active = openTradeAt(i, sig.type, sig.strong);
+      } else if (i - lastExitIdx >= 2) {
+        const f = emaFast[i];
+        const s = emaSlow[i];
+        const r = rsiSeries[i] ?? 50;
+        if (f != null && s != null) {
+          const bullConfirm = f > s && c.close > c.open && r >= 50;
+          const bearConfirm = f < s && c.close < c.open && r <= 50;
+          if (bullConfirm) {
+            active = openTradeAt(i, "buy", r > 55);
+          } else if (bearConfirm) {
+            active = openTradeAt(i, "sell", r < 45);
+          }
+        }
+      }
     }
   }
 
+  // Ensure an active fresh entry exists on the live edge if the last bar just closed an old trade
+  if (!active) {
+    const f = emaFast[lastIdx] ?? lastCandle.close;
+    const s = emaSlow[lastIdx] ?? lastCandle.open;
+    const freshSide: "buy" | "sell" = f >= s ? "buy" : "sell";
+    active = openTradeAt(lastIdx, freshSide, false);
+  }
+
+  const wins = closedTrades.filter((t) => t.outcome === "win").length;
+  const losses = closedTrades.length - wins;
+  const grossWinR = closedTrades.reduce((acc, t) => acc + (t.rMultiple > 0 ? t.rMultiple : 0), 0);
+  const grossLossR = closedTrades.reduce((acc, t) => acc + (t.rMultiple < 0 ? Math.abs(t.rMultiple) : 0), 0);
+  const netR = roundTo(grossWinR - grossLossR, 2);
+  const winRatePct = closedTrades.length > 0 ? roundTo((wins / closedTrades.length) * 100, 1) : 0;
+  const profitFactor =
+    grossLossR > 0
+      ? roundTo(grossWinR / grossLossR, 2)
+      : grossWinR > 0
+        ? roundTo(grossWinR, 2)
+        : 0;
+
+  const dir = active.side === "buy" ? 1 : -1;
   const currentPrice = roundTo(lastCandle.close, decimals);
-  const livePoints = roundTo((currentPrice - entryPrice) * dir, decimals);
-  const livePct = entryPrice > 0 ? roundTo((livePoints / entryPrice) * 100, 2) : 0;
-  const liveRR = risk > 0 ? roundTo(livePoints / risk, 2) : 0;
+  const livePoints = roundTo((currentPrice - active.entryPrice) * dir, decimals);
+  const livePct = active.entryPrice > 0 ? roundTo((livePoints / active.entryPrice) * 100, 2) : 0;
+  const liveRR = active.risk > 0 ? roundTo(livePoints / active.risk, 2) : 0;
 
   let status: LiveSignalSetup["status"] = "ACTIVE";
-  if (tp3Hit) status = "TP3 HIT";
-  else if (tp2Hit) status = "TP2 HIT";
-  else if (tp1Hit) status = "TP1 HIT";
-  else if (slHit) status = "SL HIT";
+  if (active.tp3Hit) status = "TP3 HIT";
+  else if (active.tp2Hit) status = "TP2 HIT";
+  else if (active.tp1Hit) status = "TP1 HIT";
+  else if (active.slHit) status = "SL HIT";
 
   let nextTpLabel: LiveSignalSetup["nextTpLabel"] = "TP1";
-  let nextTpPrice = tp1;
-  if (tp3Hit) {
+  let nextTpPrice = active.tp1;
+  if (active.tp3Hit) {
     nextTpLabel = "ALL TP HIT";
-    nextTpPrice = tp3;
-  } else if (tp2Hit) {
+    nextTpPrice = active.tp3;
+  } else if (active.tp2Hit) {
     nextTpLabel = "TP3";
-    nextTpPrice = tp3;
-  } else if (tp1Hit) {
+    nextTpPrice = active.tp3;
+  } else if (active.tp1Hit) {
     nextTpLabel = "TP2";
-    nextTpPrice = tp2;
+    nextTpPrice = active.tp2;
   }
   const nextTpDistance = roundTo(Math.max(0, (nextTpPrice - currentPrice) * dir), decimals);
 
   return {
-    side,
-    strong,
-    entryIndex,
-    entryTime: entryBar.time,
-    entryPrice,
+    side: active.side,
+    strong: active.strong,
+    entryIndex: active.entryIndex,
+    entryTime: active.entryTime,
+    entryPrice: active.entryPrice,
     currentPrice,
-    stopLoss,
-    tp1,
-    tp2,
-    tp3,
-    risk: roundTo(risk, decimals),
-    tp1Gain: roundTo(Math.abs(tp1 - entryPrice), decimals),
-    tp2Gain: roundTo(Math.abs(tp2 - entryPrice), decimals),
-    tp3Gain: roundTo(Math.abs(tp3 - entryPrice), decimals),
-    tp1Hit,
-    tp2Hit,
-    tp3Hit,
-    slHit,
+    stopLoss: active.stopLoss,
+    tp1: active.tp1,
+    tp2: active.tp2,
+    tp3: active.tp3,
+    risk: roundTo(active.risk, decimals),
+    tp1Gain: roundTo(Math.abs(active.tp1 - active.entryPrice), decimals),
+    tp2Gain: roundTo(Math.abs(active.tp2 - active.entryPrice), decimals),
+    tp3Gain: roundTo(Math.abs(active.tp3 - active.entryPrice), decimals),
+    tp1Hit: active.tp1Hit,
+    tp2Hit: active.tp2Hit,
+    tp3Hit: active.tp3Hit,
+    slHit: active.slHit,
     livePoints,
     livePct,
     liveRR,
@@ -708,6 +852,16 @@ export function computeLiveSignalSetup(
     nextTpPrice,
     nextTpDistance,
     status,
+    backtest: {
+      totalTrades: closedTrades.length,
+      wins,
+      losses,
+      winRatePct,
+      netR,
+      profitFactor,
+      lastClosed: closedTrades.length > 0 ? closedTrades[closedTrades.length - 1] : null,
+      closedTrades,
+    },
   };
 }
 

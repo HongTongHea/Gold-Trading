@@ -497,6 +497,10 @@ export const GoldTradingTerminal: React.FC = () => {
               ...DEFAULT_INDICATOR_SETTINGS.vrvp,
               ...(saved.indicatorSettings.vrvp ?? {}),
             },
+            tradeLevels: {
+              ...DEFAULT_INDICATOR_SETTINGS.tradeLevels,
+              ...(saved.indicatorSettings.tradeLevels ?? {}),
+            },
             properties: {
               ...DEFAULT_INDICATOR_SETTINGS.properties,
               ...(saved.indicatorSettings.properties ?? {}),
