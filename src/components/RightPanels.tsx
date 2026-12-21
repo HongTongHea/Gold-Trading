@@ -493,7 +493,7 @@ export const RightPanels: React.FC<RightPanelsProps> = ({
                     [
                       ["smartSignals", "Smart Money Signals"],
                       ["tradeLevels", "Model · Entry / TP / SL"],
-                      ["orderBlocks", "Institutional Order Blocks"],
+                      ["orderBlocks", "Order Blocks · OB + CHoCH"],
                       ["emaRibbon", "EMA 20 / 50 Trend Cloud"],
                       ["bollinger", "Bollinger Bands (20, 2)"],
                       ["volume", "Volume Histogram"],

@@ -1093,83 +1093,395 @@ export function computeLiveSignalSetup(
   };
 }
 
+export type OrderBlockStatus =
+  | "UNTESTED"
+  | "WAITING"
+  | "CONFIRMED"
+  | "TP_HIT"
+  | "SL_HIT"
+  | "INVALIDATED";
+
+export interface OrderBlockSetup {
+  direction: "buy" | "sell";
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  risk: number;
+  reward: number;
+  rr: number;
+  confirmationIndex: number;
+  targetSource: "STRUCTURE" | "MEASURED_MOVE";
+}
+
 export interface OrderBlockZone {
   startIndex: number;
   endIndex: number;
   top: number;
   bottom: number;
   type: "bullish" | "bearish";
-  strength: string;
+  status: OrderBlockStatus;
+  touchIndex: number | null;
+  touchCount: number;
+  rejectionConfirmed: boolean;
+  rejectionIndex: number | null;
+  engulfingConfirmed: boolean;
+  engulfingIndex: number | null;
+  chochConfirmed: boolean;
+  chochIndex: number | null;
+  confirmationIndex: number | null;
+  invalidationIndex: number | null;
+  resultIndex: number | null;
+  setup: OrderBlockSetup | null;
 }
 
-export function computeOrderBlocks(candles: Candle[]): OrderBlockZone[] {
-  const zones: OrderBlockZone[] = [];
-  if (candles.length < 30) return zones;
+export interface OrderBlockOptions {
+  structureLookback?: number;
+  confirmationWindowBars?: number;
+  /** Minimum rejection wick as a percentage of the candle range (20–80). */
+  rejectionWickPct?: number;
+  /** Minimum impulse body in ATR units. */
+  impulseAtrMult?: number;
+  /** Close-through distance beyond the far side of the zone, in ATR units. */
+  invalidationBufferAtr?: number;
+  maxZones?: number;
+}
 
-  // Average candle range
-  let avgRange = 0;
-  for (let i = Math.max(0, candles.length - 80); i < candles.length; i++) {
-    avgRange += candles[i].high - candles[i].low;
-  }
-  avgRange /= Math.min(80, candles.length);
+/**
+ * Real-candle Order Block confirmation engine.
+ *
+ * A zone is the full range of the last opposite-colour candle before an
+ * ATR-sized displacement that closes beyond the prior structure:
+ *   bullish OB = down candle before a bullish break
+ *   bearish OB = up candle before a bearish break
+ *
+ * After the impulse, each candle is evaluated in order. A trade only becomes
+ * CONFIRMED when ALL of these are true inside the confirmation window:
+ *   1. price touched the zone
+ *   2. rejection wick (lower for bullish OB, upper for bearish OB)
+ *   3. engulfing candle (bullish/bearish body covers the previous body)
+ *   4. CHoCH: close breaks the prior swing high/low
+ * A close through the far side of the zone before confirmation invalidates
+ * the zone (no against-the-break entry). Confirmed setups use the OB far edge
+ * plus an ATR buffer as SL and the nearest prior swing level as TP; when no
+ * structural target exists, a 2R measured move is used as a marked fallback.
+ */
+export function computeOrderBlocks(
+  candles: Candle[],
+  opts?: OrderBlockOptions
+): OrderBlockZone[] {
+  const n = candles.length;
+  if (n < 20) return [];
 
-  for (let i = candles.length - 110; i < candles.length - 4; i++) {
-    if (i < 2) continue;
-    const prev = candles[i - 1];
-    const curr = candles[i];
-    const next = candles[i + 1];
+  const structureLookback = Math.round(
+    clampModelValue(opts?.structureLookback ?? 8, 3, 50)
+  );
+  const confirmationWindow = Math.round(
+    clampModelValue(opts?.confirmationWindowBars ?? 30, 5, 200)
+  );
+  const wickPct = clampModelValue(opts?.rejectionWickPct ?? 35, 20, 80) / 100;
+  const impulseAtrMult = clampModelValue(opts?.impulseAtrMult ?? 0.9, 0.3, 4);
+  const invalidationBufferAtr = clampModelValue(
+    opts?.invalidationBufferAtr ?? 0.05,
+    0,
+    2
+  );
+  const maxZones = Math.round(clampModelValue(opts?.maxZones ?? 4, 1, 8));
+  const atr = computeATR(candles, 14);
 
-    // Bullish displacement after red candle => Bullish Order Block
-    const bullImpulse = curr.close - curr.open > avgRange * 1.15 && next.close > curr.high;
-    if (bullImpulse && prev.close < prev.open) {
-      const top = Math.max(prev.open, prev.close);
-      const bottom = prev.low;
-      // Only keep unmitigated or recently respected zones
-      let mitigated = false;
-      for (let k = i + 2; k < candles.length; k++) {
-        if (candles[k].close < bottom) {
-          mitigated = true;
+  const isFiniteBar = (c: Candle | undefined): c is Candle =>
+    !!c &&
+    [c.open, c.high, c.low, c.close].every(Number.isFinite) &&
+    c.high >= Math.max(c.open, c.close) &&
+    c.low <= Math.min(c.open, c.close);
+
+  const overlapsZone = (c: Candle, top: number, bottom: number) =>
+    c.low <= top && c.high >= bottom;
+
+  const isRejection = (c: Candle, bullish: boolean) => {
+    const range = c.high - c.low;
+    if (range <= 0) return false;
+    const body = Math.abs(c.close - c.open);
+    const lowerWick = Math.min(c.open, c.close) - c.low;
+    const upperWick = c.high - Math.max(c.open, c.close);
+    if (bullish) {
+      return (
+        lowerWick >= range * wickPct &&
+        lowerWick >= body * 0.8 &&
+        c.close >= c.low + range * 0.5
+      );
+    }
+    return (
+      upperWick >= range * wickPct &&
+      upperWick >= body * 0.8 &&
+      c.close <= c.low + range * 0.5
+    );
+  };
+
+  const isEngulfing = (current: Candle, previous: Candle, bullish: boolean) => {
+    if (bullish) {
+      return (
+        current.close > current.open &&
+        previous.close < previous.open &&
+        current.open <= previous.close &&
+        current.close >= previous.open &&
+        current.close - current.open > previous.open - previous.close
+      );
+    }
+    return (
+      current.close < current.open &&
+      previous.close > previous.open &&
+      current.open >= previous.close &&
+      current.close <= previous.open &&
+      current.open - current.close > previous.close - previous.open
+    );
+  };
+
+  const priorStructure = (idx: number) => {
+    let high = -Infinity;
+    let low = Infinity;
+    const start = Math.max(0, idx - structureLookback);
+    for (let j = start; j < idx; j++) {
+      if (!isFiniteBar(candles[j])) continue;
+      high = Math.max(high, candles[j].high);
+      low = Math.min(low, candles[j].low);
+    }
+    return { high, low };
+  };
+
+  const findTarget = (
+    confirmationIdx: number,
+    bullish: boolean,
+    entryPrice: number,
+    risk: number
+  ): { price: number; source: OrderBlockSetup["targetSource"] } => {
+    let best: number | null = null;
+    const first = Math.max(2, confirmationIdx - 120);
+    for (let j = confirmationIdx - 2; j >= first; j--) {
+      const pivot = candles[j];
+      const left = candles[j - 1];
+      const right = candles[j + 1];
+      if (!isFiniteBar(pivot) || !isFiniteBar(left) || !isFiniteBar(right)) continue;
+      if (bullish) {
+        if (
+          pivot.high >= left.high &&
+          pivot.high >= right.high &&
+          pivot.high - entryPrice >= risk * 0.5 &&
+          (best == null || pivot.high < best)
+        ) {
+          best = pivot.high;
+        }
+      } else if (
+        pivot.low <= left.low &&
+        pivot.low <= right.low &&
+        entryPrice - pivot.low >= risk * 0.5 &&
+        (best == null || pivot.low > best)
+      ) {
+        best = pivot.low;
+      }
+    }
+    if (best != null) return { price: best, source: "STRUCTURE" };
+    return {
+      price: entryPrice + (bullish ? 1 : -1) * risk * 2,
+      source: "MEASURED_MOVE",
+    };
+  };
+
+  const candidates: OrderBlockZone[] = [];
+  const scanStart = Math.max(structureLookback + 2, 15, n - 320);
+
+  for (let i = scanStart; i < n; i++) {
+    const impulse = candles[i];
+    const origin = candles[i - 1];
+    if (!isFiniteBar(impulse) || !isFiniteBar(origin)) continue;
+    const atrVal = atr[i] ?? atr[i - 1];
+    if (atrVal == null || atrVal <= 0) continue;
+
+    let priorHigh = -Infinity;
+    let priorLow = Infinity;
+    for (let k = i - structureLookback; k < i; k++) {
+      if (!isFiniteBar(candles[k])) continue;
+      priorHigh = Math.max(priorHigh, candles[k].high);
+      priorLow = Math.min(priorLow, candles[k].low);
+    }
+    if (!Number.isFinite(priorHigh) || !Number.isFinite(priorLow)) continue;
+
+    const body = Math.abs(impulse.close - impulse.open);
+    if (body < atrVal * impulseAtrMult) continue;
+    const bullish =
+      impulse.close > impulse.open &&
+      impulse.close > priorHigh &&
+      origin.close < origin.open;
+    const bearish =
+      impulse.close < impulse.open &&
+      impulse.close < priorLow &&
+      origin.close > origin.open;
+    if (!bullish && !bearish) continue;
+
+    const top = origin.high;
+    const bottom = origin.low;
+    if (!(top > bottom)) continue;
+
+    let status: OrderBlockStatus = "UNTESTED";
+    let touchIndex: number | null = null;
+    let touchCount = 0;
+    let rejectionConfirmed = false;
+    let rejectionIndex: number | null = null;
+    let engulfingConfirmed = false;
+    let engulfingIndex: number | null = null;
+    let chochConfirmed = false;
+    let chochIndex: number | null = null;
+    let confirmationIndex: number | null = null;
+    let invalidationIndex: number | null = null;
+    let resultIndex: number | null = null;
+    let endIndex = n - 1;
+    let setup: OrderBlockSetup | null = null;
+    let confirmed = false;
+
+    for (let k = i + 1; k < n; k++) {
+      const bar = candles[k];
+      if (!isFiniteBar(bar)) continue;
+      const atrK = atr[k] ?? atrVal;
+
+      if (confirmed && setup) {
+        // Same-candle SL + TP is resolved conservatively: stop first.
+        const stopHit = bullish
+          ? bar.low <= setup.stopLoss
+          : bar.high >= setup.stopLoss;
+        if (stopHit) {
+          status = "SL_HIT";
+          resultIndex = k;
+          endIndex = k;
+          break;
+        }
+        const targetHit = bullish
+          ? bar.high >= setup.takeProfit
+          : bar.low <= setup.takeProfit;
+        if (targetHit) {
+          status = "TP_HIT";
+          resultIndex = k;
+          endIndex = k;
+          break;
+        }
+        endIndex = k;
+        continue;
+      }
+
+      // A close through the far side before full confirmation invalidates the
+      // setup. A wick through that closes back inside is allowed (liquidity sweep).
+      const invalidationLevel = bullish
+        ? bottom - atrK * invalidationBufferAtr
+        : top + atrK * invalidationBufferAtr;
+      const brokeZone = bullish
+        ? bar.close < invalidationLevel
+        : bar.close > invalidationLevel;
+      if (brokeZone) {
+        status = "INVALIDATED";
+        invalidationIndex = k;
+        endIndex = k;
+        break;
+      }
+
+      const overlaps = overlapsZone(bar, top, bottom);
+      if (overlaps) {
+        touchCount++;
+        if (touchIndex == null) {
+          touchIndex = k;
+          status = "WAITING";
+        }
+      }
+
+      if (touchIndex != null) {
+        if (!rejectionConfirmed && overlaps && isRejection(bar, bullish)) {
+          rejectionConfirmed = true;
+          rejectionIndex = k;
+        }
+        const previous = candles[k - 1];
+        if (
+          !engulfingConfirmed &&
+          isFiniteBar(previous) &&
+          (overlaps || overlapsZone(previous, top, bottom)) &&
+          isEngulfing(bar, previous, bullish)
+        ) {
+          engulfingConfirmed = true;
+          engulfingIndex = k;
+        }
+        if (!chochConfirmed) {
+          const structure = priorStructure(k);
+          const brokeStructure = bullish
+            ? Number.isFinite(structure.high) && bar.close > structure.high
+            : Number.isFinite(structure.low) && bar.close < structure.low;
+          if (brokeStructure) {
+            chochConfirmed = true;
+            chochIndex = k;
+          }
+        }
+
+        if (rejectionConfirmed && engulfingConfirmed && chochConfirmed) {
+          const entryPrice = bar.close;
+          const atrConfirm = atr[k] ?? atrVal;
+          const stopBuffer = Math.max(atrConfirm * 0.05, Math.abs(entryPrice) * 1e-9);
+          const stopLoss = bullish ? bottom - stopBuffer : top + stopBuffer;
+          const risk = Math.abs(entryPrice - stopLoss);
+          if (risk > 0) {
+            const target = findTarget(k, bullish, entryPrice, risk);
+            const reward = Math.abs(target.price - entryPrice);
+            setup = {
+              direction: bullish ? "buy" : "sell",
+              entryPrice,
+              stopLoss,
+              takeProfit: target.price,
+              risk,
+              reward,
+              rr: reward / risk,
+              confirmationIndex: k,
+              targetSource: target.source,
+            };
+            confirmationIndex = k;
+            status = "CONFIRMED";
+            confirmed = true;
+            endIndex = k;
+            continue;
+          }
+        }
+
+        if (k - touchIndex > confirmationWindow) {
+          status = "INVALIDATED";
+          invalidationIndex = k;
+          endIndex = k;
           break;
         }
       }
-      if (!mitigated) {
-        zones.push({
-          startIndex: i - 1,
-          endIndex: candles.length - 1,
-          top,
-          bottom,
-          type: "bullish",
-          strength: `${Math.round(62 + (curr.volume % 31))}%`,
-        });
-      }
+
+      endIndex = k;
     }
 
-    // Bearish displacement after green candle => Bearish Order Block
-    const bearImpulse = curr.open - curr.close > avgRange * 1.15 && next.close < curr.low;
-    if (bearImpulse && prev.close > prev.open) {
-      const top = prev.high;
-      const bottom = Math.min(prev.open, prev.close);
-      let mitigated = false;
-      for (let k = i + 2; k < candles.length; k++) {
-        if (candles[k].close > top) {
-          mitigated = true;
-          break;
-        }
-      }
-      if (!mitigated) {
-        zones.push({
-          startIndex: i - 1,
-          endIndex: candles.length - 1,
-          top,
-          bottom,
-          type: "bearish",
-          strength: `${Math.round(58 + (curr.volume % 34))}%`,
-        });
-      }
+    // INVALIDATED zones are deliberately not returned: they are a "no trade"
+    // outcome, not an order block to enter against a strong break.
+    if (status !== "INVALIDATED") {
+      candidates.push({
+        startIndex: i - 1,
+        endIndex,
+        top,
+        bottom,
+        type: bullish ? "bullish" : "bearish",
+        status,
+        touchIndex,
+        touchCount,
+        rejectionConfirmed,
+        rejectionIndex,
+        engulfingConfirmed,
+        engulfingIndex,
+        chochConfirmed,
+        chochIndex,
+        confirmationIndex,
+        invalidationIndex,
+        resultIndex,
+        setup,
+      });
     }
   }
 
-  return zones.slice(-4);
+  return candidates.slice(-maxZones);
 }
 
 export function computeHeikinAshi(candles: Candle[]): Candle[] {

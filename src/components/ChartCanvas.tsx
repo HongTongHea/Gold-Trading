@@ -327,6 +327,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const [signalHudCollapsed, setSignalHudCollapsed] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 640 : false
   );
+  const [obHudCollapsed, setObHudCollapsed] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false
+  );
 
   // Touch gesture state for smooth mobile & iPad drawing, handle resizing, pan (with inertia), pinch-zoom & axis scaling
   const touchStateRef = useRef<{
@@ -507,8 +510,17 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     [candles, cell.indicators.tradeLevels, market.decimals, indicatorSettings.tradeLevels]
   );
   const orderBlocks = useMemo(
-    () => (cell.indicators.orderBlocks ? computeOrderBlocks(candles) : []),
-    [candles, cell.indicators.orderBlocks]
+    () =>
+      cell.indicators.orderBlocks
+        ? computeOrderBlocks(candles, {
+            structureLookback: indicatorSettings.orderBlocks.structureLookback,
+            confirmationWindowBars: indicatorSettings.orderBlocks.confirmationWindowBars,
+            rejectionWickPct: indicatorSettings.orderBlocks.rejectionWickPct,
+            impulseAtrMult: indicatorSettings.orderBlocks.impulseAtrMult,
+            invalidationBufferAtr: indicatorSettings.orderBlocks.invalidationBufferAtr,
+          })
+        : [],
+    [candles, cell.indicators.orderBlocks, indicatorSettings.orderBlocks]
   );
   const rsiSeries = useMemo(
     () => (cell.indicators.rsi ? computeRSI(candles, indicatorSettings.rsi.length) : []),
@@ -564,6 +576,17 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   );
   const isIndVisible = (k: keyof ChartCellState["indicators"]) =>
     Boolean(cell.indicators[k]) && !cell.hiddenIndicators?.[k];
+  const confirmedObZones = orderBlocks.filter(
+    (z) => z.status === "CONFIRMED" && z.setup != null
+  );
+  const obActiveZone =
+    confirmedObZones.length > 0
+      ? confirmedObZones[confirmedObZones.length - 1]
+      : null;
+  const obWatchZone =
+    obActiveZone ??
+    [...orderBlocks].reverse().find((z) => z.status === "WAITING") ??
+    null;
 
   const pacData = useMemo(
     () =>
@@ -946,20 +969,45 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         const yTop = priceToY(ob.top);
         const yBot = priceToY(ob.bottom);
         const h = Math.max(4, yBot - yTop);
-
         const isBull = ob.type === "bullish";
-        ctx.fillStyle = isBull ? "rgba(8, 153, 129, 0.11)" : "rgba(242, 54, 69, 0.11)";
-        ctx.fillRect(x1, yTop, Math.max(0, plotW - x1), h);
+        const endX = ob.endIndex >= lastIdx ? plotW : Math.max(x1, indexToX(ob.endIndex));
+        const boxW = Math.max(0, endX - x1);
+        const resolved = ob.status === "TP_HIT" || ob.status === "SL_HIT";
+        const waiting = ob.status === "WAITING";
+        const confirmed = ob.status === "CONFIRMED";
+        const baseColor = isBull ? "8, 153, 129" : "242, 54, 69";
 
-        ctx.strokeStyle = isBull ? "rgba(8, 153, 129, 0.42)" : "rgba(242, 54, 69, 0.42)";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x1, yTop + 0.5, Math.max(0, plotW - x1), h);
+        ctx.fillStyle = `rgba(${baseColor}, ${resolved ? 0.055 : confirmed ? 0.17 : 0.11})`;
+        ctx.fillRect(x1, yTop, boxW, h);
+        ctx.save();
+        ctx.strokeStyle = `rgba(${baseColor}, ${resolved ? 0.28 : confirmed ? 0.8 : waiting ? 0.62 : 0.42})`;
+        ctx.lineWidth = confirmed ? 1.4 : 1;
+        if (waiting) ctx.setLineDash([4, 3]);
+        ctx.strokeRect(x1, yTop + 0.5, boxW, h);
+        ctx.restore();
 
-        ctx.fillStyle = isBull ? palette.up : palette.down;
+        const progress =
+          (ob.touchIndex != null ? 1 : 0) +
+          (ob.rejectionConfirmed ? 1 : 0) +
+          (ob.engulfingConfirmed ? 1 : 0) +
+          (ob.chochConfirmed ? 1 : 0);
+        const totalProgress = progress + (ob.status === "CONFIRMED" ? 1 : 0);
+        const baseLabel = isBull ? "BULL OB" : "BEAR OB";
+        const label =
+          ob.status === "CONFIRMED"
+            ? `${baseLabel} · ${isBull ? "BUY" : "SELL"} ${totalProgress}/5`
+            : ob.status === "WAITING"
+              ? `${baseLabel} · WAIT ${totalProgress}/5`
+              : ob.status === "TP_HIT"
+                ? `${baseLabel} · TP HIT`
+                : ob.status === "SL_HIT"
+                  ? `${baseLabel} · SL HIT`
+                  : `${baseLabel} · WATCH TOUCH`;
+        ctx.fillStyle = resolved ? palette.text : isBull ? palette.up : palette.down;
         ctx.font = "600 9.5px JetBrains Mono, monospace";
         ctx.textAlign = "right";
         ctx.textBaseline = "middle";
-        ctx.fillText(`${isBull ? "BULL OB" : "BEAR OB"} • ${ob.strength}`, plotW - 8, yTop + h / 2);
+        ctx.fillText(label, Math.max(x1 + 6, endX - 7), yTop + h / 2);
       }
     }
 
@@ -2012,6 +2060,67 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             : "SL",
         true,
         setup.slHit
+      );
+    }
+
+    // 8c. Confirmed Order Block setup: Entry, SL beyond OB and structural TP
+    if (
+      isIndVisible("orderBlocks") &&
+      indicatorSettings.orderBlocks.showSetupLevels &&
+      obActiveZone?.setup
+    ) {
+      const obSetup = obActiveZone.setup;
+      const obStartX = Math.max(
+        0,
+        Math.min(plotW - 18, indexToX(obSetup.confirmationIndex))
+      );
+      const drawObLevel = (
+        price: number,
+        color: string,
+        label: string,
+        dashed: boolean
+      ) => {
+        const y = priceToY(price);
+        if (y < 8 || y > mainH - 8) return;
+        const py = Math.round(y) + 0.5;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.15;
+        if (dashed) ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(obStartX, py);
+        ctx.lineTo(plotW, py);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = "700 8.5px JetBrains Mono, monospace";
+        const tagW = ctx.measureText(label).width + 10;
+        const tagX = Math.max(4, Math.min(plotW - tagW - 6, obStartX + 5));
+        ctx.fillStyle = isLight ? "rgba(255,255,255,0.94)" : "rgba(15,15,19,0.94)";
+        ctx.beginPath();
+        ctx.roundRect(tagX, py - 7.5, tagW, 15, 3);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, tagX + 5, py + 0.5);
+        ctx.restore();
+      };
+      const isObBuy = obSetup.direction === "buy";
+      drawObLevel(
+        obSetup.entryPrice,
+        isObBuy ? "#089981" : "#f23645",
+        `${isObBuy ? "BUY" : "SELL"} · OB ENTRY`,
+        false
+      );
+      drawObLevel(obSetup.stopLoss, "#f23645", "OB SL", true);
+      drawObLevel(
+        obSetup.takeProfit,
+        "#089981",
+        `OB TP · ${obSetup.rr.toFixed(2)}R`,
+        true
       );
     }
 
@@ -3962,7 +4071,23 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           if (cell.indicators.superTrend) mobileIndRows.push({ key: "superTrend", label: "SuperTrend", dot: "bg-emerald-400" });
           if (cell.indicators.emaRibbon) mobileIndRows.push({ key: "emaRibbon", label: `EMA ${indicatorSettings.emaRibbon.fastLength}/${indicatorSettings.emaRibbon.slowLength}`, dot: "bg-sky-400" });
           if (cell.indicators.bollinger) mobileIndRows.push({ key: "bollinger", label: `BB (${indicatorSettings.bollinger.length})`, dot: "bg-indigo-400" });
-          if (cell.indicators.orderBlocks) mobileIndRows.push({ key: "orderBlocks", label: "Order Blocks", dot: "bg-tv-accent" });
+          if (cell.indicators.orderBlocks) {
+            mobileIndRows.push({
+              key: "orderBlocks",
+              label: obActiveZone
+                ? `Order Blocks · ${obActiveZone.type === "bullish" ? "BUY" : "SELL"} CONFIRMED`
+                : obWatchZone
+                  ? "Order Blocks · WAIT"
+                  : "Order Blocks",
+              dot: obActiveZone
+                ? obActiveZone.type === "bullish"
+                  ? "bg-tv-up"
+                  : "bg-tv-down"
+                : obWatchZone
+                  ? "bg-amber-400"
+                  : "bg-tv-accent",
+            });
+          }
           if (cell.indicators.macd) mobileIndRows.push({ key: "macd", label: "MACD", dot: "bg-sky-400" });
           if (cell.indicators.cvd) mobileIndRows.push({ key: "cvd", label: "CVD", dot: "bg-cyan-400" });
           if (cell.indicators.rsi) mobileIndRows.push({ key: "rsi", label: `RSI (${indicatorSettings.rsi.length})`, dot: "bg-violet-400" });
@@ -4082,11 +4207,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         })()}
 
         {/* Vela-Style Active Indicator Legend Rows (desktop/tablet) */}
-        <div className="pointer-events-auto hidden sm:flex flex-col items-start gap-1">
+        <div className="pointer-events-auto flex flex-col items-start gap-1">
           {cell.indicators.smartSignals && (() => {
             const isHidden = Boolean(cell.hiddenIndicators?.smartSignals);
             return (
-            <div className={`relative flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-tv-surface/90 border border-tv-border text-[11px] ${isHidden ? "text-tv-fg-muted line-through opacity-70" : "text-tv-fg-secondary"}`}>
+            <div className={`relative hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-tv-surface/90 border border-tv-border text-[11px] ${isHidden ? "text-tv-fg-muted line-through opacity-70" : "text-tv-fg-secondary"}`}>
               <span className="font-medium text-tv-fg/95">
                 TH-VIEW · Signals &amp; Overlays [7.3]
               </span>
@@ -4174,7 +4299,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             );
           })()}
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="hidden sm:flex flex-wrap items-center gap-1.5">
             {cell.indicators.tradeLevels && (() => {
               const isHidden = Boolean(cell.hiddenIndicators?.tradeLevels);
               return (
@@ -4267,8 +4392,24 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 onClick={() => onToggleIndicator("orderBlocks")}
                 className="group flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-tv-surface/90 border border-tv-border text-[10px] text-tv-fg-secondary hover:border-tv-border-strong hover:text-tv-fg transition"
               >
-                <span className="w-1.5 h-1.5 rounded-full bg-tv-accent" />
-                <span>Order Blocks</span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    obActiveZone
+                      ? obActiveZone.type === "bullish"
+                        ? "bg-tv-up"
+                        : "bg-tv-down"
+                      : obWatchZone
+                        ? "bg-amber-400"
+                        : "bg-tv-accent"
+                  }`}
+                />
+                <span>
+                  {obActiveZone
+                    ? `Order Blocks · ${obActiveZone.type === "bullish" ? "BUY" : "SELL"} CONFIRMED`
+                    : obWatchZone
+                      ? "Order Blocks · WAIT for confirmation"
+                      : "Order Blocks"}
+                </span>
                 <EyeOff className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-tv-fg-muted" />
               </button>
             )}
@@ -4377,6 +4518,168 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 </button>
               ))}
           </div>
+          {isIndVisible("orderBlocks") &&
+            indicatorSettings.orderBlocks.showChecklist &&
+            obWatchZone &&
+            (() => {
+              const zone = obWatchZone;
+              const isBull = zone.type === "bullish";
+              const confirmed = zone.status === "CONFIRMED" && zone.setup != null;
+              const checks = [
+                { label: "1. Touch OB", ok: zone.touchIndex != null },
+                {
+                  label: `2. Rejection · ${isBull ? "long lower wick" : "long upper wick"}`,
+                  ok: zone.rejectionConfirmed,
+                },
+                {
+                  label: `3. ${isBull ? "Bullish" : "Bearish"} engulfing`,
+                  ok: zone.engulfingConfirmed,
+                },
+                {
+                  label: `4. ${isBull ? "Bullish" : "Bearish"} CHoCH`,
+                  ok: zone.chochConfirmed,
+                },
+                { label: `5. ${isBull ? "BUY" : "SELL"} after confirmation`, ok: confirmed },
+              ];
+              const progress = checks.filter((c) => c.ok).length;
+
+              return (
+                <div
+                  className={`${obHudCollapsed ? "w-auto" : "w-[304px] sm:w-[268px]"} max-w-full rounded-xl bg-tv-surface/95 backdrop-blur-md border shadow-xl overflow-hidden text-[11px] sm:text-[10px] ${
+                    confirmed
+                      ? isBull
+                        ? "border-tv-up/60"
+                        : "border-tv-down/60"
+                      : "border-amber-400/45"
+                  }`}
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={!obHudCollapsed}
+                    title={obHudCollapsed ? "Expand OB Panel" : "Minimize OB Panel"}
+                    onClick={() => setObHudCollapsed((v) => !v)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setObHudCollapsed((v) => !v);
+                      }
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                    className="pointer-events-auto flex items-center justify-between gap-1.5 px-3 py-2.5 min-h-[44px] sm:min-h-0 sm:px-2.5 sm:py-1.5 border-b border-tv-border bg-tv-elev/90 cursor-pointer select-none"
+                  >
+                    <span className="flex items-center gap-1.5 font-bold tracking-wide text-[11.5px] sm:text-[10px] text-tv-fg whitespace-nowrap min-w-0">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isBull ? "bg-tv-up" : "bg-tv-down"
+                        }`}
+                      />
+                      {obHudCollapsed
+                        ? `${isBull ? "BUY" : "SELL"} OB`
+                        : confirmed
+                          ? `${isBull ? "BUY" : "SELL"} SETUP`
+                          : "OB CONFIRMATION"}
+                    </span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] sm:text-[9px] ${
+                          confirmed
+                            ? isBull
+                              ? "bg-tv-up/20 text-tv-up"
+                              : "bg-tv-down/20 text-tv-down"
+                            : "bg-amber-400/15 text-amber-300"
+                        }`}
+                      >
+                        {confirmed ? "CONFIRMED 5/5" : `WAIT ${progress}/5`}
+                      </span>
+                      <span
+                        title={obHudCollapsed ? "Expand OB Panel" : "Minimize OB Panel"}
+                        className="text-tv-fg-muted hover:text-tv-fg text-[18px] sm:text-[12px] leading-none px-1 sm:px-0.5"
+                      >
+                        {obHudCollapsed ? "+" : "−"}
+                      </span>
+                    </span>
+                  </div>
+                  {!obHudCollapsed && (
+                    <div className="px-3 py-2.5 space-y-2 sm:px-2.5 sm:py-2 sm:space-y-1.5 font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-[9.5px] text-tv-fg-secondary">
+                      <span>{isBull ? "BULLISH OB · demand" : "BEARISH OB · supply"}</span>
+                      <span>
+                        {formatPrice(zone.bottom, market.decimals)} –{" "}
+                        {formatPrice(zone.top, market.decimals)}
+                      </span>
+                    </div>
+                    <div className="space-y-1 sm:space-y-0.5 text-[12px] sm:text-[10px]">
+                      {checks.map((check) => (
+                        <div
+                          key={check.label}
+                          className={`flex items-center justify-between gap-2 py-0.5 sm:py-0 ${
+                            check.ok ? "text-tv-fg" : "text-tv-fg-muted"
+                          }`}
+                        >
+                          <span className="font-sans">{check.label}</span>
+                          <span
+                            className={`font-mono font-bold ${
+                              check.ok
+                                ? isBull
+                                  ? "text-tv-up"
+                                  : "text-tv-down"
+                                : "text-tv-fg-muted"
+                            }`}
+                          >
+                            {check.ok ? "✓" : "○"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {confirmed && zone.setup ? (
+                      <div className="grid grid-cols-3 gap-1.5 pt-1.5 sm:pt-1 border-t border-tv-border/70">
+                        <div className="rounded-md bg-tv-bg/80 border border-tv-border px-2 py-1.5 sm:px-1.5 sm:py-1">
+                          <div className="font-sans text-[10px] sm:text-[8.5px] text-tv-fg-muted">ENTRY</div>
+                          <div className="font-semibold text-[12px] sm:text-[10px] text-tv-fg">
+                            {formatPrice(zone.setup.entryPrice, market.decimals)}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-tv-bg/80 border border-tv-border px-2 py-1.5 sm:px-1.5 sm:py-1">
+                          <div className="font-sans text-[10px] sm:text-[8.5px] text-tv-fg-muted">
+                            SL · {isBull ? "below OB" : "above OB"}
+                          </div>
+                          <div className="font-semibold text-[12px] sm:text-[10px] text-tv-down">
+                            {formatPrice(zone.setup.stopLoss, market.decimals)}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-tv-bg/80 border border-tv-border px-2 py-1.5 sm:px-1.5 sm:py-1">
+                          <div className="font-sans text-[10px] sm:text-[8.5px] text-tv-fg-muted">
+                            TP · {zone.setup.rr.toFixed(2)}R
+                          </div>
+                          <div className="font-semibold text-[12px] sm:text-[10px] text-tv-up">
+                            {formatPrice(zone.setup.takeProfit, market.decimals)}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="pt-1.5 sm:pt-1 border-t border-tv-border/70 font-sans text-[11px] sm:text-[9.5px] leading-relaxed text-amber-300/90">
+                        Touched, but not confirmed. WAIT for all checks — no trade yet.
+                      </div>
+                    )}
+                    <div className="font-sans text-[10.5px] sm:text-[8.5px] leading-relaxed text-tv-fg-muted">
+                      {confirmed
+                        ? zone.setup?.targetSource === "STRUCTURE"
+                          ? "TP = nearest prior swing high/low. Close beyond OB invalidates the idea."
+                          : "No structural target nearby: 2R measured move fallback. Not financial advice."
+                        : "A candle close through the OB far side invalidates the zone. Never chase against a strong break."}
+                    </div>
+                    {cell.symbol === "XAUUSD" && (
+                      <div className="font-sans text-[10.5px] sm:text-[8.5px] leading-relaxed text-sky-300/80">
+                        XAUUSD playbook: H1 direction bias → M15 order block → M5 entry confirmation.
+                      </div>
+                    )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
         </div>
         {(draftStart || activeTool !== "cursor") && (
           <div

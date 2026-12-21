@@ -438,6 +438,10 @@ export const GoldTradingTerminal: React.FC = () => {
               ...DEFAULT_INDICATOR_SETTINGS.chochSweep,
               ...(saved.indicatorSettings.chochSweep ?? {}),
             },
+            orderBlocks: {
+              ...DEFAULT_INDICATOR_SETTINGS.orderBlocks,
+              ...(saved.indicatorSettings.orderBlocks ?? {}),
+            },
             smartSignals: {
               ...DEFAULT_INDICATOR_SETTINGS.smartSignals,
               ...(saved.indicatorSettings.smartSignals ?? {}),

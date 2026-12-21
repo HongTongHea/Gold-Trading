@@ -165,6 +165,15 @@ export interface IndicatorSettings {
     targetAtrMult: number;
     sweepStopBufferAtr: number;
   };
+  orderBlocks: {
+    structureLookback: number;
+    confirmationWindowBars: number;
+    rejectionWickPct: number;
+    impulseAtrMult: number;
+    invalidationBufferAtr: number;
+    showSetupLevels: boolean;
+    showChecklist: boolean;
+  };
   smartSignals: {
     presetFilter: "None" | "Trend Filter" | "Squeeze Filter";
     signalMode: "Confirmation + Exits" | "Confirmation Only" | "Contrarian + Exits";
@@ -287,6 +296,15 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
     stopAtrMult: 1.5,
     targetAtrMult: 3,
     sweepStopBufferAtr: 0,
+  },
+  orderBlocks: {
+    structureLookback: 8,
+    confirmationWindowBars: 30,
+    rejectionWickPct: 35,
+    impulseAtrMult: 0.9,
+    invalidationBufferAtr: 0.05,
+    showSetupLevels: true,
+    showChecklist: true,
   },
   smartSignals: {
     presetFilter: "None",

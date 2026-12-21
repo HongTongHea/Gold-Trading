@@ -12,7 +12,7 @@ A high-performance Next.js (App Router + TypeScript + Tailwind CSS) trading and 
 - **Interactive Multi-Chart Canvas Engine**: High-DPI HTML5 canvas supporting pan, mouse-wheel zoom, crosshair OHLCV readouts, live ticking candles, and synchronized **1×1**, **2-Way Vertical**, **2-Way Horizontal**, and **2×2 Grid** layouts.
 - **Gold Technical Indicators**:
   - Smart Money Buy/Sell Signals (`BUY`, `BUY+`, `SELL`, `SELL+`)
-  - Institutional Order Blocks (`BULL OB` / `BEAR OB` supply & demand zones)
+  - **Order Blocks · OB + CHoCH Confirmation**: real supply/demand zones validated by touch → rejection wick → engulfing candle → CHoCH. Shows a live checklist, confirmed BUY/SELL with Entry, SL beyond the OB and prior-swing TP; a close through the OB invalidates the zone (touch-only = WAIT). Suggested XAUUSD workflow: H1 bias, M15 OB, M5 confirmation.
   - EMA 20 / 50 Gold Trend Ribbon
   - Bollinger Bands (20, 2)
   - Volume Histogram & RSI (14) sub-pane oscillator

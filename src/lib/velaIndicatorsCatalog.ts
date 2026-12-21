@@ -798,13 +798,14 @@ export const VELA_LIBRARY_SCRIPTS: VelaCatalogItem[] = [
   },
   {
     id: "lib-st-ob-rejections",
-    name: "Short-Term Order Block Rejections",
+    name: "Order Blocks · OB + CHoCH Confirmation",
     indicatorKey: "orderBlocks",
     section: "library",
     group: "All scripts",
     family: "SMC / ICT",
-    date: "Oct 5, 2026",
-    description: "Highlights fresh short-term supply and demand Order Blocks reacting with immediate wick rejections.",
+    date: "Dec 21, 2026",
+    description:
+      "Marks real supply/demand Order Blocks and only validates a BUY/SELL after touch, rejection wick, engulfing candle and CHoCH. Plots Entry, SL beyond the OB and prior-swing TP; a close through the OB invalidates the idea.",
   },
   {
     id: "lib-structure-vp-setups",

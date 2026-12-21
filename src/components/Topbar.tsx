@@ -75,9 +75,9 @@ const INDICATOR_ITEMS: {
   },
   {
     key: "orderBlocks",
-    name: "Institutional Order Blocks",
-    desc: "Unmitigated bullish demand & bearish supply zones",
-    badge: "SMC",
+    name: "Order Blocks · OB + CHoCH",
+    desc: "Touch, rejection wick, engulfing and CHoCH confirmation with Entry/SL/TP",
+    badge: "OB",
   },
   {
     key: "emaRibbon",

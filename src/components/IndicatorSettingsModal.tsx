@@ -33,7 +33,7 @@ const INDICATOR_TITLES: Record<keyof IndicatorConfig, string> = {
   rsi: "Relative Strength Index (RSI)",
   vrvp: "Visible Range Volume Profile (VRVP)",
   tradeLevels: "Model · Real-Data Entry / TP / SL",
-  orderBlocks: "SMC Order Blocks",
+  orderBlocks: "Order Blocks · OB + CHoCH Confirmation",
   volume: "Volume Histogram",
   vwap: "Session VWAP",
   autoFvg: "Fair Value Gaps (FVG)",
@@ -551,6 +551,133 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                       setDraft((d) => ({
                         ...d,
                         chochSweep: { ...d.chochSweep, sweepStopBufferAtr: Math.max(0, Math.min(5, Number(v.toFixed(2)))) },
+                      }))
+                    }
+                  />
+                </>
+              )}
+
+              {/* 2. ORDER BLOCKS · OB + REJECTION + ENGULFING + CHoCH */}
+              {indicatorKey === "orderBlocks" && (
+                <>
+                  <SectionHeading title="ORDER BLOCK CONFIRMATION" first />
+                  <div className="mb-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2.5 text-[11.5px] leading-relaxed text-[#9ca0ae]">
+                    <div className="font-semibold text-white">Rule: OB + CHoCH = setup</div>
+                    <div className="mt-1">
+                      Bullish OB: touch → lower-wick rejection → bullish engulfing → bullish
+                      CHoCH → BUY. Bearish OB mirrors this for SELL.
+                    </div>
+                    <div className="mt-1 text-amber-300/90">
+                      Touch without confirmation = WAIT. A close through the OB far side
+                      invalidates the zone — do not chase against the break.
+                    </div>
+                    <div className="mt-1 text-[#7c808d]">
+                      Suggested use on XAUUSD: H1 for direction bias, M15 to locate the OB,
+                      M5 to wait for the entry confirmation.
+                    </div>
+                  </div>
+                  <VelaNumberRow
+                    label="Structure Lookback"
+                    value={draft.orderBlocks.structureLookback}
+                    min={3}
+                    max={50}
+                    tip="Prior candle count used to detect the displacement break, CHoCH prior high/low, and swing target."
+                    onChange={(v) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: {
+                          ...d.orderBlocks,
+                          structureLookback: Math.max(3, Math.min(50, Math.round(v))),
+                        },
+                      }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Confirmation Window (bars)"
+                    value={draft.orderBlocks.confirmationWindowBars}
+                    min={5}
+                    max={200}
+                    tip="Maximum bars after the first OB touch for rejection, engulfing and CHoCH to complete. Expired zones are discarded."
+                    onChange={(v) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: {
+                          ...d.orderBlocks,
+                          confirmationWindowBars: Math.max(5, Math.min(200, Math.round(v))),
+                        },
+                      }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Rejection Wick (% of range)"
+                    value={draft.orderBlocks.rejectionWickPct}
+                    min={20}
+                    max={80}
+                    step={5}
+                    tip="Minimum rejection wick as a percentage of the candle range: lower wick for a bullish OB, upper wick for a bearish OB."
+                    onChange={(v) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: {
+                          ...d.orderBlocks,
+                          rejectionWickPct: Math.max(20, Math.min(80, Math.round(v))),
+                        },
+                      }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Impulse Size (ATR multiple)"
+                    value={draft.orderBlocks.impulseAtrMult}
+                    min={0.3}
+                    max={4}
+                    step={0.1}
+                    tip="Minimum displacement candle body versus ATR(14) required to create an order block."
+                    onChange={(v) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: {
+                          ...d.orderBlocks,
+                          impulseAtrMult: Math.max(0.3, Math.min(4, Number(v.toFixed(2)))),
+                        },
+                      }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Invalidation Close Buffer (ATR)"
+                    value={draft.orderBlocks.invalidationBufferAtr}
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    tip="How far a candle close must pass the OB far side before the zone is invalidated. Wicks through that close back inside do not invalidate."
+                    onChange={(v) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: {
+                          ...d.orderBlocks,
+                          invalidationBufferAtr: Math.max(0, Math.min(2, Number(v.toFixed(2)))),
+                        },
+                      }))
+                    }
+                  />
+                  <VelaCheckbox
+                    label="Show OB Confirmation Checklist"
+                    checked={draft.orderBlocks.showChecklist}
+                    tip="Show the top-left Touch → Rejection → Engulfing → CHoCH checklist with the confirmed Entry, SL and TP levels."
+                    onChange={(checked) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: { ...d.orderBlocks, showChecklist: checked },
+                      }))
+                    }
+                  />
+                  <VelaCheckbox
+                    label="Show Confirmed Setup Levels"
+                    checked={draft.orderBlocks.showSetupLevels}
+                    tip="Draw Entry, SL beyond the OB and structural TP lines on the chart only after all confirmations are complete."
+                    onChange={(checked) =>
+                      setDraft((d) => ({
+                        ...d,
+                        orderBlocks: { ...d.orderBlocks, showSetupLevels: checked },
                       }))
                     }
                   />
@@ -1381,6 +1508,7 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
               {/* Generic fallback for non-parameterized overlays */}
               {!(
                 indicatorKey === "chochSweep" ||
+                indicatorKey === "orderBlocks" ||
                 indicatorKey === "smartSignals" ||
                 indicatorKey === "priceActionConcepts" ||
                 indicatorKey === "oscillatorMatrix" ||
