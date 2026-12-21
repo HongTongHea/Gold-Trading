@@ -4,6 +4,41 @@ export type Timeframe = "1m" | "5m" | "15m" | "1H" | "4H" | "1D" | "1W";
 
 export type ChartStyle = "candles" | "hollow" | "heikin" | "line" | "area";
 
+export type ChartPrecision = "Default" | "0" | "1" | "2" | "3" | "4" | "5" | "6";
+
+export interface CandleSettings {
+  /** Compare each close with the previous close instead of its open. */
+  colorBasedOnPrevClose: boolean;
+  showBody: boolean;
+  showBorders: boolean;
+  showWick: boolean;
+  upBodyColor: string;
+  downBodyColor: string;
+  upBorderColor: string;
+  downBorderColor: string;
+  upWickColor: string;
+  downWickColor: string;
+  /** "Default" uses the symbol's own price precision. */
+  precision: ChartPrecision;
+  /** "UTC", "Local" or an IANA timezone name. */
+  timezone: string;
+}
+
+export const DEFAULT_CANDLE_SETTINGS: CandleSettings = {
+  colorBasedOnPrevClose: false,
+  showBody: true,
+  showBorders: true,
+  showWick: true,
+  upBodyColor: "#f6c667",
+  downBodyColor: "#4cc4e8",
+  upBorderColor: "#f6c667",
+  downBorderColor: "#4cc4e8",
+  upWickColor: "#f6c667",
+  downWickColor: "#4cc4e8",
+  precision: "Default",
+  timezone: "UTC",
+};
+
 export type LayoutMode = "1x1" | "2v" | "2h" | "2x2";
 
 export type PriceScaleMode = "normal" | "percent" | "log";
@@ -182,7 +217,6 @@ export interface IndicatorSettings {
     showSmartTrail: boolean;
     showReversalZones: boolean;
     showNeoCloud: boolean;
-    showCandleColoring: boolean;
     showBadges: boolean;
     showExitMarkers: boolean;
     autopilotSensitivity: "Off" | "Short-Term" | "Mid-Term" | "Long-Term";
@@ -314,7 +348,6 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
     showSmartTrail: true,
     showReversalZones: false,
     showNeoCloud: false,
-    showCandleColoring: true,
     showBadges: true,
     showExitMarkers: true,
     autopilotSensitivity: "Off",

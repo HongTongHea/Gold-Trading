@@ -732,14 +732,6 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                     }
                   />
                   <VelaCheckbox
-                    label="Confirmation Candle Coloring"
-                    checked={draft.smartSignals.showCandleColoring}
-                    tip="Color candles emerald (bullish), crimson (bearish), or violet (transition)."
-                    onChange={(checked) =>
-                      setDraft((d) => ({ ...d, smartSignals: { ...d.smartSignals, showCandleColoring: checked } }))
-                    }
-                  />
-                  <VelaCheckbox
                     label="Show Confirmation Badges"
                     checked={draft.smartSignals.showBadges}
                     tip="Display ▲+ / ▲ / ▼+ / ▼ confirmation badges on the chart."

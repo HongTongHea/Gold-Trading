@@ -2,9 +2,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CandleSettings,
   Candle,
   ChartCellState,
   ChartStyle,
+  DEFAULT_CANDLE_SETTINGS,
   CustomPineScript,
   DEFAULT_INDICATOR_SETTINGS,
   DrawingObject,
@@ -42,6 +44,7 @@ import { BottomDrawer } from "./BottomDrawer";
 import { SymbolSearchModal } from "./SymbolSearchModal";
 import { IndicatorsModal } from "./IndicatorsModal";
 import { IndicatorSettingsModal } from "./IndicatorSettingsModal";
+import { CandleSettingsModal } from "./CandleSettingsModal";
 import {
   REPLAY_SPEED_INTERVAL_MS,
   ReplayPosition,
@@ -91,6 +94,7 @@ interface PersistedWorkspace {
   rightTab: RightPanelTab;
   customScripts?: CustomPineScript[];
   indicatorSettings?: IndicatorSettings;
+  candleSettings?: CandleSettings;
 }
 
 const NEW_TAB_SYMBOL_CYCLE: { symbol: string; timeframe: Timeframe }[] = [
@@ -313,6 +317,8 @@ export const GoldTradingTerminal: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [indicatorsOpen, setIndicatorsOpen] = useState<boolean>(false);
   const [settingsIndicatorKey, setSettingsIndicatorKey] = useState<keyof IndicatorConfig | null>(null);
+  const [candleSettingsOpen, setCandleSettingsOpen] = useState<boolean>(false);
+  const [candleSettings, setCandleSettings] = useState<CandleSettings>(DEFAULT_CANDLE_SETTINGS);
   const [indicatorSettings, setIndicatorSettings] = useState<IndicatorSettings>(
     DEFAULT_INDICATOR_SETTINGS
   );
@@ -521,6 +527,12 @@ export const GoldTradingTerminal: React.FC = () => {
             },
           });
         }
+        if (saved.candleSettings && typeof saved.candleSettings === "object") {
+          setCandleSettings({
+            ...DEFAULT_CANDLE_SETTINGS,
+            ...saved.candleSettings,
+          });
+        }
         if (window.innerWidth >= 1024 && saved.rightTab !== undefined) {
           setRightTab(saved.rightTab);
         }
@@ -553,6 +565,7 @@ export const GoldTradingTerminal: React.FC = () => {
         rightTab,
         customScripts,
         indicatorSettings,
+        candleSettings,
       };
       window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -575,6 +588,7 @@ export const GoldTradingTerminal: React.FC = () => {
     rightTab,
     customScripts,
     indicatorSettings,
+    candleSettings,
   ]);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
@@ -1859,6 +1873,7 @@ export const GoldTradingTerminal: React.FC = () => {
         onToggleReplay={handleToggleReplay}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenIndicators={() => setIndicatorsOpen(true)}
+        onOpenCandleSettings={() => setCandleSettingsOpen(true)}
         onChangeTimeframe={handleChangeTimeframe}
         onChangeChartStyle={handleChangeChartStyle}
         onToggleIndicator={handleToggleIndicator}
@@ -1980,6 +1995,7 @@ export const GoldTradingTerminal: React.FC = () => {
                   savedTemplates={savedTemplates}
                   customScripts={customScripts}
                   indicatorSettings={indicatorSettings}
+                  candleSettings={candleSettings}
                   onToggleCustomScript={handleToggleCustomScript}
                   onOpenIndicatorSettings={setSettingsIndicatorKey}
                   replayMode={isActiveCell ? replayMode : "off"}
@@ -2298,6 +2314,21 @@ export const GoldTradingTerminal: React.FC = () => {
           });
         }}
         onClose={() => setSettingsIndicatorKey(null)}
+      />
+
+      <CandleSettingsModal
+        open={candleSettingsOpen}
+        settings={candleSettings}
+        onSave={(next) => {
+          setCandleSettings(next);
+          setCandleSettingsOpen(false);
+          pushToast({
+            title: "Candle Settings Saved",
+            description: "Colors, precision and timezone applied to the chart",
+            tone: "up",
+          });
+        }}
+        onClose={() => setCandleSettingsOpen(false)}
       />
 
       {/* 6. Floating Toast Notifications */}

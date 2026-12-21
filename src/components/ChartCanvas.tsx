@@ -3,8 +3,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Candle,
+  CandleSettings,
   ChartCellState,
   CustomPineScript,
+  DEFAULT_CANDLE_SETTINGS,
   DEFAULT_INDICATOR_SETTINGS,
   DrawingLineStyle,
   DrawingObject,
@@ -40,7 +42,7 @@ import {
   computeVolumeBubbles,
   computeVRVP,
   formatCurrency,
-  formatPrice,
+  formatPrice as formatBasePrice,
   MARKET_MAP,
   roundTo,
 } from "@/lib/marketData";
@@ -100,6 +102,7 @@ interface ChartCanvasProps {
   savedTemplates: Record<string, DrawingStyleTemplate>;
   customScripts?: CustomPineScript[];
   indicatorSettings?: IndicatorSettings;
+  candleSettings?: CandleSettings;
   onToggleCustomScript?: (id: string) => void;
   onOpenIndicatorSettings?: (key: keyof ChartCellState["indicators"]) => void;
   replayMode?: "off" | "selecting" | "active";
@@ -151,36 +154,70 @@ function computeNicePriceTicks(
   return ticks;
 }
 
+function resolveChartTimeZone(timezone?: string): string | undefined {
+  if (!timezone || timezone === "UTC") return "UTC";
+  if (timezone === "Local") return undefined;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return timezone;
+  } catch {
+    return "UTC";
+  }
+}
+
+function getChartDateParts(unixSec: number, timezone?: string) {
+  const timeZone = resolveChartTimeZone(timezone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(unixSec * 1000));
+  const value = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return {
+    year: value("year"),
+    month: value("month"),
+    day: value("day"),
+    hour: value("hour"),
+    minute: value("minute"),
+  };
+}
+
+function formatChartDateLabel(unixSec: number, timezone?: string): string {
+  const timeZone = resolveChartTimeZone(timezone);
+  return new Date(unixSec * 1000).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone,
+  });
+}
+
 function formatTimeAxisTick(
   unixSec: number,
   prevUnixSec: number | null,
-  timeframe: string
+  timeframe: string,
+  timezone = "UTC"
 ): { label: string; isDayBoundary: boolean } {
-  const d = new Date(unixSec * 1000);
+  const cur = getChartDateParts(unixSec, timezone);
   if (timeframe === "1D" || timeframe === "1W") {
-    const label = d.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      timeZone: "UTC",
-    });
-    const isMonthStart = d.getUTCDate() <= 3;
-    return { label, isDayBoundary: isMonthStart };
+    return {
+      label: formatChartDateLabel(unixSec, timezone),
+      isDayBoundary: cur.day <= 3,
+    };
   }
-  const prevDay = prevUnixSec != null ? new Date(prevUnixSec * 1000).getUTCDate() : null;
-  const curDay = d.getUTCDate();
-  const hh = d.getUTCHours();
-  const mm = d.getUTCMinutes();
-  const isDayBoundary = (prevDay !== null && curDay !== prevDay) || (hh === 0 && mm === 0);
+  const prev = prevUnixSec != null ? getChartDateParts(prevUnixSec, timezone) : null;
+  const isDayBoundary =
+    (prev != null &&
+      (prev.year !== cur.year || prev.month !== cur.month || prev.day !== cur.day)) ||
+    (cur.hour === 0 && cur.minute === 0);
   if (isDayBoundary) {
-    const label = d.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      timeZone: "UTC",
-    });
-    return { label, isDayBoundary: true };
+    return { label: formatChartDateLabel(unixSec, timezone), isDayBoundary: true };
   }
   return {
-    label: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`,
+    label: `${String(cur.hour).padStart(2, "0")}:${String(cur.minute).padStart(2, "0")}`,
     isDayBoundary: false,
   };
 }
@@ -207,14 +244,12 @@ function formatCountdown(remainingSec: number): string {
   return `${pad(mins)}:${pad(secs)}`;
 }
 
-function formatAxisTime(unixSec: number, timeframe: string): string {
-  const d = new Date(unixSec * 1000);
+function formatAxisTime(unixSec: number, timeframe: string, timezone = "UTC"): string {
   if (timeframe === "1D" || timeframe === "1W") {
-    return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+    return formatChartDateLabel(unixSec, timezone);
   }
-  const hh = String(d.getUTCHours()).padStart(2, "0");
-  const mm = String(d.getUTCMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
+  const { hour, minute } = getChartDateParts(unixSec, timezone);
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
 export const ChartCanvas: React.FC<ChartCanvasProps> = ({
@@ -236,6 +271,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   savedTemplates,
   customScripts = [],
   indicatorSettings = DEFAULT_INDICATOR_SETTINGS,
+  candleSettings = DEFAULT_CANDLE_SETTINGS,
   onToggleCustomScript,
   onOpenIndicatorSettings,
   replayMode = "off",
@@ -257,6 +293,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   onToggleIndicatorVisibility,
   onQuickAddAlert,
 }) => {
+  const chartPrecision =
+    candleSettings.precision === "Default" ? null : Number(candleSettings.precision);
+  const formatChartPrice = (value: number, fallbackDecimals: number) =>
+    formatBasePrice(value, chartPrecision ?? fallbackDecimals);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -865,7 +905,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         const pct = ((p - baseOpen) / Math.max(baseOpen, 0.0001)) * 100;
         return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
       }
-      return formatPrice(p, market.decimals);
+      return formatChartPrice(p, market.decimals);
     };
 
     // 1. Background
@@ -941,7 +981,12 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       ctx.lineTo(x, totalPlotH + 4);
       ctx.stroke();
 
-      const { label, isDayBoundary } = formatTimeAxisTick(c.time, prevTickTime, cell.timeframe);
+      const { label, isDayBoundary } = formatTimeAxisTick(
+        c.time,
+        prevTickTime,
+        cell.timeframe,
+        candleSettings.timezone
+      );
       prevTickTime = c.time;
       ctx.font = isDayBoundary
         ? "700 11px Inter, system-ui, sans-serif"
@@ -1092,7 +1137,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           ctx.font = "600 9.5px JetBrains Mono, monospace";
           ctx.textAlign = "right";
           ctx.textBaseline = "bottom";
-          ctx.fillText(`${lv.label} · ${formatPrice(lv.price, market.decimals)}`, plotW - 6, y - 2);
+          ctx.fillText(`${lv.label} · ${formatChartPrice(lv.price, market.decimals)}`, plotW - 6, y - 2);
         }
       }
 
@@ -1145,7 +1190,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.font = "600 9.5px JetBrains Mono, monospace";
         ctx.textAlign = "right";
         ctx.textBaseline = "bottom";
-        ctx.fillText(`${lv.label} · ${formatPrice(lv.price, market.decimals)}`, plotW - 6, y - 2);
+        ctx.fillText(`${lv.label} · ${formatChartPrice(lv.price, market.decimals)}`, plotW - 6, y - 2);
       }
     }
 
@@ -1214,7 +1259,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.font = "600 9.5px JetBrains Mono, monospace";
         ctx.textAlign = "left";
         ctx.textBaseline = "bottom";
-        ctx.fillText(`${pl.k} ${formatPrice(pl.v, market.decimals)}`, 8, y - 2);
+        ctx.fillText(`${pl.k} ${formatChartPrice(pl.v, market.decimals)}`, 8, y - 2);
         ctx.globalAlpha = 1;
       }
     }
@@ -1765,41 +1810,42 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         const yHigh = priceToY(c.high);
         const yLow = priceToY(c.low);
 
-        const isUp = c.close >= c.open;
-        const regime =
-          isIndVisible("smartSignals") && indicatorSettings.smartSignals.showCandleColoring
-            ? smartTrail.points[i]?.candleRegime
-            : undefined;
-        const color =
-          regime === "neutral"
-            ? "#7c3aed"
-            : regime === "bull"
-              ? "#18b26b"
-              : regime === "bear"
-                ? "#ef3b47"
-                : isUp
-                  ? palette.up
-                  : palette.down;
+        const prevCandle = i > 0 ? displayCandles[i - 1] : undefined;
+        const isUp =
+          candleSettings.colorBasedOnPrevClose && prevCandle
+            ? c.close >= prevCandle.close
+            : c.close >= c.open;
+        const bodyColor = isUp ? candleSettings.upBodyColor : candleSettings.downBodyColor;
+        const borderColor = isUp
+          ? candleSettings.upBorderColor
+          : candleSettings.downBorderColor;
+        const wickColor = isUp ? candleSettings.upWickColor : candleSettings.downWickColor;
 
-        ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1, Math.min(1.5, barWidth * 0.12));
-        ctx.beginPath();
-        ctx.moveTo(Math.round(x) + 0.5, yHigh);
-        ctx.lineTo(Math.round(x) + 0.5, yLow);
-        ctx.stroke();
+        if (candleSettings.showWick) {
+          ctx.strokeStyle = wickColor;
+          ctx.lineWidth = Math.max(1, Math.min(1.5, barWidth * 0.12));
+          ctx.beginPath();
+          ctx.moveTo(Math.round(x) + 0.5, yHigh);
+          ctx.lineTo(Math.round(x) + 0.5, yLow);
+          ctx.stroke();
+        }
+
+        if (!candleSettings.showBody && !candleSettings.showBorders) continue;
 
         const bodyTop = Math.min(yOpen, yClose);
         const bodyH = Math.max(1.2, Math.abs(yClose - yOpen));
+        const bodyX = x - candleW / 2;
+        const hollowUp = cell.chartStyle === "hollow" && isUp && candleSettings.showBorders;
 
-        if (cell.chartStyle === "hollow" && isUp) {
+        if (candleSettings.showBody) {
           ctx.fillStyle = palette.bg;
-          ctx.fillRect(x - candleW / 2, bodyTop, candleW, bodyH);
-          ctx.strokeStyle = color;
+          if (!hollowUp) ctx.fillStyle = bodyColor;
+          ctx.fillRect(bodyX, bodyTop, candleW, bodyH);
+        }
+        if (candleSettings.showBorders) {
+          ctx.strokeStyle = borderColor;
           ctx.lineWidth = 1.2;
-          ctx.strokeRect(x - candleW / 2, bodyTop, candleW, bodyH);
-        } else {
-          ctx.fillStyle = color;
-          ctx.fillRect(x - candleW / 2, bodyTop, candleW, bodyH);
+          ctx.strokeRect(bodyX, bodyTop, candleW, bodyH);
         }
       }
     }
@@ -1999,7 +2045,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         entryY,
         entryColor,
         showP
-          ? `${isBuyPos ? "BUY" : "SELL"} ENTRY · ${formatPrice(setup.entryPrice, market.decimals)}`
+          ? `${isBuyPos ? "BUY" : "SELL"} ENTRY · ${formatChartPrice(setup.entryPrice, market.decimals)}`
           : `${isBuyPos ? "BUY" : "SELL"} ENTRY`,
         false,
         true
@@ -2026,7 +2072,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         tp1Y,
         setup.tp1Hit ? "#10b981" : "#089981",
         showP
-          ? `TP1 (${tlCfg.tp1RR}R) · ${formatPrice(setup.tp1, market.decimals)}${setup.tp1Hit ? " ✓" : ""}`
+          ? `TP1 (${tlCfg.tp1RR}R) · ${formatChartPrice(setup.tp1, market.decimals)}${setup.tp1Hit ? " ✓" : ""}`
           : `TP1 (${tlCfg.tp1RR}R)${setup.tp1Hit ? " ✓" : ""}`,
         true,
         setup.tp1Hit
@@ -2035,7 +2081,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         tp2Y,
         setup.tp2Hit ? "#10b981" : "#089981",
         showP
-          ? `TP2 (${tlCfg.tp2RR}R) · ${formatPrice(setup.tp2, market.decimals)}${setup.tp2Hit ? " ✓" : ""}`
+          ? `TP2 (${tlCfg.tp2RR}R) · ${formatChartPrice(setup.tp2, market.decimals)}${setup.tp2Hit ? " ✓" : ""}`
           : `TP2 (${tlCfg.tp2RR}R)${setup.tp2Hit ? " ✓" : ""}`,
         true,
         setup.tp2Hit
@@ -2044,7 +2090,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         tp3Y,
         setup.tp3Hit ? "#10b981" : "#089981",
         showP
-          ? `TP3 (${tlCfg.tp3RR}R) · ${formatPrice(setup.tp3, market.decimals)}${setup.tp3Hit ? " ✓" : ""}`
+          ? `TP3 (${tlCfg.tp3RR}R) · ${formatChartPrice(setup.tp3, market.decimals)}${setup.tp3Hit ? " ✓" : ""}`
           : `TP3 (${tlCfg.tp3RR}R)${setup.tp3Hit ? " ✓" : ""}`,
         true,
         setup.tp3Hit
@@ -2054,7 +2100,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         slY,
         "#f23645",
         showP
-          ? `${setup.slHit ? "SL HIT" : "SL"} · ${formatPrice(setup.stopLoss, market.decimals)}`
+          ? `${setup.slHit ? "SL HIT" : "SL"} · ${formatChartPrice(setup.stopLoss, market.decimals)}`
           : setup.slHit
             ? "SL HIT"
             : "SL",
@@ -2205,8 +2251,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
     // 10. Live Current Price Line (or Replay Cut-Line & Position Entry Line)
     const lastCandle = candles[candles.length - 1];
-    const lastIsUp = lastCandle.close >= lastCandle.open;
-    const liveColor = lastIsUp ? palette.up : palette.down;
+    const prevLastCandle = candles[candles.length - 2];
+    const lastIsUp =
+      candleSettings.colorBasedOnPrevClose && prevLastCandle
+        ? lastCandle.close >= prevLastCandle.close
+        : lastCandle.close >= lastCandle.open;
+    const liveColor = lastIsUp
+      ? candleSettings.upBodyColor
+      : candleSettings.downBodyColor;
     const liveY = priceToY(lastCandle.close);
     ctx.strokeStyle = liveColor;
     ctx.lineWidth = 1;
@@ -2230,7 +2282,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const tag = `${replayPosition.side.toUpperCase()} ${replayPosition.size} @ ${formatPrice(
+      const tag = `${replayPosition.side.toUpperCase()} ${replayPosition.size} @ ${formatChartPrice(
         replayPosition.entryPrice,
         market.decimals
       )}`;
@@ -2739,7 +2791,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     if (replayMode === "selecting" && replayCutIndex != null && displayCandles[replayCutIndex]) {
       const cutX = Math.round(indexToX(replayCutIndex)) + 0.5;
       if (cutX >= 0 && cutX <= plotW) {
-        const cutLabel = formatAxisTime(displayCandles[replayCutIndex].time, cell.timeframe);
+        const cutLabel = formatAxisTime(
+          displayCandles[replayCutIndex].time,
+          cell.timeframe,
+          candleSettings.timezone
+        );
         const pillW = 58;
         ctx.fillStyle = "#2563eb";
         ctx.beginPath();
@@ -2808,7 +2864,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         const cx = Math.round(indexToX(snappedIdx)) + 0.5;
         const hc = displayCandles[snappedIdx];
         if (hc) {
-          const tLabel = formatAxisTime(hc.time, cell.timeframe);
+          const tLabel = formatAxisTime(hc.time, cell.timeframe, candleSettings.timezone);
           const tw = 58;
           ctx.fillStyle = isLight ? "#27272e" : "#444750";
           ctx.beginPath();
@@ -2857,6 +2913,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     volumeBubbles,
     evaluatedPineScripts,
     indicatorSettings,
+    candleSettings,
     cell.hiddenIndicators,
     market,
     hideDrawings,
@@ -2910,7 +2967,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       tool === "signpost" ||
       tool === "journal_note" ||
       tool === "journal_trade"
-        ? `${def?.label ?? tool} @ ${formatPrice(pt.price, market.decimals)}`
+        ? `${def?.label ?? tool} @ ${formatChartPrice(pt.price, market.decimals)}`
         : undefined;
     const created = buildNewDrawing(tool, [pt], defaultText);
     onAddDrawing(created);
@@ -2935,7 +2992,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
     const defaultLabel =
       tool === "callout" || tool === "price_note"
-        ? formatPrice(p1.price, market.decimals)
+        ? formatChartPrice(p1.price, market.decimals)
         : undefined;
 
     // For Long/Short Position, initialize 3rd independent Stop Loss handle (default ~1.31 R:R like Vela)
@@ -4005,20 +4062,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           {c && (
             <div className="flex items-center gap-1.5 sm:gap-2 font-mono text-[10.5px] sm:text-[11px] tabular-nums">
               <span className="hidden sm:inline text-tv-fg-muted">
-                O <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatPrice(c.open, market.decimals)}</span>
+                O <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatChartPrice(c.open, market.decimals)}</span>
               </span>
               <span className="hidden sm:inline text-tv-fg-muted">
-                H <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatPrice(c.high, market.decimals)}</span>
+                H <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatChartPrice(c.high, market.decimals)}</span>
               </span>
               <span className="hidden sm:inline text-tv-fg-muted">
-                L <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatPrice(c.low, market.decimals)}</span>
+                L <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatChartPrice(c.low, market.decimals)}</span>
               </span>
               <span className="text-tv-fg-muted">
-                C <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatPrice(c.close, market.decimals)}</span>
+                C <span className={isUp ? "text-tv-up" : "text-tv-down"}>{formatChartPrice(c.close, market.decimals)}</span>
               </span>
               <span className={`font-semibold ${isUp ? "text-tv-up" : "text-tv-down"}`}>
                 {change >= 0 ? "+" : ""}
-                {formatPrice(change, market.decimals)}{" "}
+                {formatChartPrice(change, market.decimals)}{" "}
                 <span className="hidden sm:inline">
                   ({changePct >= 0 ? "+" : ""}
                   {changePct.toFixed(2)}%)
@@ -4221,7 +4278,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                     trendDashboard.smartTrailDir === "bull" ? "text-[#60a5fa]" : "text-[#f87171]"
                   }`}
                 >
-                  {formatPrice(trendDashboard.smartTrailPrice, market.decimals)}
+                  {formatChartPrice(trendDashboard.smartTrailPrice, market.decimals)}
                 </span>
               )}
               <div className="flex items-center gap-0.5 ml-1 pl-1 border-l border-tv-border/80">
@@ -4606,8 +4663,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-[9.5px] text-tv-fg-secondary">
                       <span>{isBull ? "BULLISH OB · demand" : "BEARISH OB · supply"}</span>
                       <span>
-                        {formatPrice(zone.bottom, market.decimals)} –{" "}
-                        {formatPrice(zone.top, market.decimals)}
+                        {formatChartPrice(zone.bottom, market.decimals)} –{" "}
+                        {formatChartPrice(zone.top, market.decimals)}
                       </span>
                     </div>
                     <div className="space-y-1 sm:space-y-0.5 text-[12px] sm:text-[10px]">
@@ -4638,7 +4695,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                         <div className="rounded-md bg-tv-bg/80 border border-tv-border px-2 py-1.5 sm:px-1.5 sm:py-1">
                           <div className="font-sans text-[10px] sm:text-[8.5px] text-tv-fg-muted">ENTRY</div>
                           <div className="font-semibold text-[12px] sm:text-[10px] text-tv-fg">
-                            {formatPrice(zone.setup.entryPrice, market.decimals)}
+                            {formatChartPrice(zone.setup.entryPrice, market.decimals)}
                           </div>
                         </div>
                         <div className="rounded-md bg-tv-bg/80 border border-tv-border px-2 py-1.5 sm:px-1.5 sm:py-1">
@@ -4646,7 +4703,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                             SL · {isBull ? "below OB" : "above OB"}
                           </div>
                           <div className="font-semibold text-[12px] sm:text-[10px] text-tv-down">
-                            {formatPrice(zone.setup.stopLoss, market.decimals)}
+                            {formatChartPrice(zone.setup.stopLoss, market.decimals)}
                           </div>
                         </div>
                         <div className="rounded-md bg-tv-bg/80 border border-tv-border px-2 py-1.5 sm:px-1.5 sm:py-1">
@@ -4654,7 +4711,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                             TP · {zone.setup.rr.toFixed(2)}R
                           </div>
                           <div className="font-semibold text-[12px] sm:text-[10px] text-tv-up">
-                            {formatPrice(zone.setup.takeProfit, market.decimals)}
+                            {formatChartPrice(zone.setup.takeProfit, market.decimals)}
                           </div>
                         </div>
                       </div>
@@ -5015,7 +5072,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           (isValidHover && hoverPos ? geometry.yToPrice(hoverPos.y) : null);
 
         if (targetY == null || targetPrice == null || !candles.length) return null;
-        const formattedPrice = formatPrice(targetPrice, market.decimals);
+        const formattedPrice = formatChartPrice(targetPrice, market.decimals);
         const menuTop = Math.max(12, Math.min(geometry.mainH - 118, targetY - 12));
 
         return (

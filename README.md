@@ -17,6 +17,7 @@ A high-performance Next.js (App Router + TypeScript + Tailwind CSS) trading and 
   - Bollinger Bands (20, 2)
   - Volume Histogram & RSI (14) sub-pane oscillator
   - **Real-Data Model (`Model · Real-Data Entry / TP / SL`)**: causal multi-factor score on every real candle (EMA trend, slope, RSI momentum and prior-bar breakout), **next-candle-open execution**, ATR stop, 3-way TP1/TP2/TP3 scale-out, breakeven/TP1 stop progression, modeled round-trip cost, and conservative same-candle stop/target handling. Works on every supported market and timeframe without requiring order-flow volume.
+  - **Candle Settings** (`Chart Style → Candle settings…`): choose **Color bars based on previous close**, toggle **Body / Borders / Wick**, pick separate up/down colors for each part (default gold/cyan as in TradingView), and set **Data Modification → Precision / Timezone**. Saved with the workspace; timezone applies to time-axis labels and precision applies across chart price labels.
 - **Full Drawing Toolbar**: Trendline, Horizontal Level, Fibonacci Retracement, Supply/Demand Box, Long & Short Risk/Reward Tool, Price/Bar Ruler, Text Annotations, Magnet Snap (OHLC), Hide/Show, and Clear.
 - **Right Utility Rail & Sliding Panels**:
   - **Gold & Metals Watchlist** with live sparklines and London / NY session badges

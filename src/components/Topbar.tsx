@@ -25,6 +25,7 @@ import {
   Redo2,
   ChevronsLeft,
   Command,
+  Settings,
 } from "lucide-react";
 
 interface TopbarProps {
@@ -35,6 +36,7 @@ interface TopbarProps {
   onToggleReplay: () => void;
   onOpenSearch: () => void;
   onOpenIndicators: () => void;
+  onOpenCandleSettings: () => void;
   onChangeTimeframe: (tf: Timeframe) => void;
   onChangeChartStyle: (style: ChartStyle) => void;
   onToggleIndicator: (key: keyof IndicatorConfig) => void;
@@ -113,6 +115,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   onToggleReplay,
   onOpenSearch,
   onOpenIndicators,
+  onOpenCandleSettings,
   onChangeTimeframe,
   onChangeChartStyle,
   onToggleIndicator,
@@ -254,6 +257,17 @@ export const Topbar: React.FC<TopbarProps> = ({
                   {activeCell.chartStyle === st.id && <Check className="w-3.5 h-3.5 text-tv-fg" />}
                 </button>
               ))}
+              <div className="h-px bg-tv-border my-1 mx-2" />
+              <button
+                onClick={() => {
+                  setOpenMenu(null);
+                  onOpenCandleSettings();
+                }}
+                className="w-full flex items-center gap-2 px-3 py-2 sm:py-1.5 text-[12.5px] sm:text-[12px] text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Candle settings…</span>
+              </button>
             </div>
           )}
         </div>
