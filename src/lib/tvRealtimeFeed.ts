@@ -249,8 +249,6 @@ function fetchTradingViewCandlesRaw(
                 continue;
               }
               const rawVol = sanitizeNumber(v[5]) ?? 0;
-              const range = Math.max(high - low, 1e-6);
-              const bullRatio = Math.max(0.15, Math.min(0.85, (close - low) / range));
               const volume = Math.round(rawVol * 100) / 100;
               parsed.push({
                 time,
@@ -259,8 +257,9 @@ function fetchTradingViewCandlesRaw(
                 low: roundTo(low, decimals),
                 close: roundTo(close, decimals),
                 volume,
-                buyVolume: Math.round(volume * bullRatio * 100) / 100,
-                sellVolume: Math.max(0, Math.round(volume * (1 - bullRatio) * 100) / 100),
+                buyVolume: 0,
+                sellVolume: 0,
+                orderFlowAvailable: false,
               });
             }
             if (parsed.length > 0) {

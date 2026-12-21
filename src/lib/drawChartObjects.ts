@@ -252,9 +252,10 @@ export function hitTestDrawing(
     for (let i = startIdx; i < h.candles.length; i++) {
       const c = h.candles[i];
       const tp = (c.high + c.low + c.close) / 3;
-      const v = Math.max(c.volume, 1);
+      const v = Math.max(0, c.volume);
       cumPV += tp * v;
       cumV += v;
+      if (cumV === 0) continue;
       const vx = h.indexToX(i);
       const vy = h.priceToY(cumPV / cumV);
       if (prevX != null && prevY != null && distToSegment(mx, my, prevX, prevY, vx, vy) <= tol) {
@@ -1126,9 +1127,10 @@ export function renderDrawing(
       for (let i = startIdx; i < candles.length; i++) {
         const c = candles[i];
         const tp = (c.high + c.low + c.close) / 3;
-        const v = Math.max(c.volume, 1);
+        const v = Math.max(0, c.volume);
         cumPV += tp * v;
         cumV += v;
+        if (cumV === 0) continue;
         lastVwap = cumPV / cumV;
         const vx = indexToX(i);
         const vy = priceToY(lastVwap);
@@ -1164,18 +1166,25 @@ export function renderDrawing(
       const step = (hi - lo) / bins;
       const buyBins = new Array<number>(bins).fill(0);
       const sellBins = new Array<number>(bins).fill(0);
+      const volumeBins = new Array<number>(bins).fill(0);
+      const hasOrderFlow = candles
+        .slice(iStart, iEnd + 1)
+        .every((c) => c.orderFlowAvailable);
 
       for (let i = iStart; i <= iEnd; i++) {
         const c = candles[i];
         const b = Math.max(0, Math.min(bins - 1, Math.floor((c.close - lo) / step)));
-        buyBins[b] += c.buyVolume;
-        sellBins[b] += c.sellVolume;
+        volumeBins[b] += c.volume;
+        if (hasOrderFlow) {
+          buyBins[b] += c.buyVolume;
+          sellBins[b] += c.sellVolume;
+        }
       }
 
       let maxBin = 1;
       let pocBin = 0;
       for (let b = 0; b < bins; b++) {
-        const tot = buyBins[b] + sellBins[b];
+        const tot = hasOrderFlow ? buyBins[b] + sellBins[b] : volumeBins[b];
         if (tot > maxBin) {
           maxBin = tot;
           pocBin = b;
@@ -1195,15 +1204,20 @@ export function renderDrawing(
         const yTop = priceToY(lo + (b + 1) * step);
         const yBot = priceToY(lo + b * step);
         const barH = Math.max(1.5, yBot - yTop - 1);
-        const tot = buyBins[b] + sellBins[b];
+        const tot = hasOrderFlow ? buyBins[b] + sellBins[b] : volumeBins[b];
         const totalW = (tot / maxBin) * maxBarW;
         const buyW = tot > 0 ? (buyBins[b] / tot) * totalW : 0;
         const sellW = totalW - buyW;
 
-        ctx.fillStyle = b === pocBin ? "rgba(250, 204, 21, 0.55)" : "rgba(8, 153, 129, 0.36)";
-        ctx.fillRect(leftX + 1, yTop, buyW, barH);
-        ctx.fillStyle = b === pocBin ? "rgba(250, 204, 21, 0.38)" : "rgba(242, 54, 69, 0.34)";
-        ctx.fillRect(leftX + 1 + buyW, yTop, sellW, barH);
+        if (hasOrderFlow) {
+          ctx.fillStyle = b === pocBin ? "rgba(250, 204, 21, 0.55)" : "rgba(8, 153, 129, 0.36)";
+          ctx.fillRect(leftX + 1, yTop, buyW, barH);
+          ctx.fillStyle = b === pocBin ? "rgba(250, 204, 21, 0.38)" : "rgba(242, 54, 69, 0.34)";
+          ctx.fillRect(leftX + 1 + buyW, yTop, sellW, barH);
+        } else {
+          ctx.fillStyle = b === pocBin ? "rgba(250, 204, 21, 0.55)" : "rgba(148, 163, 184, 0.38)";
+          ctx.fillRect(leftX + 1, yTop, totalW, barH);
+        }
       }
 
       const pocPrice = lo + (pocBin + 0.5) * step;

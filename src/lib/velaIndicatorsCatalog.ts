@@ -144,17 +144,17 @@ export const VELA_TOOLKITS: VelaCatalogItem[] = [
   },
   {
     id: "backtester-so",
-    name: "Backtester (S&O)",
-    shortAlias: "Strategy · S&O",
+    name: "Model · Real-Data Entry / TP / SL",
+    shortAlias: "Model · RDA",
     indicatorKey: "tradeLevels",
     section: "toolkit",
     group: "Backtesting toolkits",
     family: "Trend",
-    date: "Nov 21, 2022",
+    date: "Dec 21, 2026",
     badge: "Strategy",
     preview: "signals-overlays",
     description:
-      "Strategy script built on Signals & Overlays™ that backtests and optimizes Sensitivity to maximize win rate or profit with an Optimization Matrix, overlay filters, and real-time Entry / TP1–TP3 / SL projection.",
+      "Causal, instrument-agnostic real-data model. Scores every closed candle from EMA trend, slope, RSI momentum and a prior-bar breakout, fills at the next candle open, and manages a 3-way scale-out with breakeven and TP1 stop progression. Models round-trip cost and resolves same-candle stop/target ambiguity conservatively.",
   },
   {
     id: "backtester-osc",

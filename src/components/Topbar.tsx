@@ -69,9 +69,9 @@ const INDICATOR_ITEMS: {
   },
   {
     key: "tradeLevels",
-    name: "Entry / TP / SL Levels",
-    desc: "Real-time Buy/Sell position, Entry, TP1-TP3 & Stop Loss",
-    badge: "LIVE",
+    name: "Model · Real-Data Entry / TP / SL",
+    desc: "Causal multi-factor model on every real candle, with scale-out profit targets",
+    badge: "MODEL",
   },
   {
     key: "orderBlocks",

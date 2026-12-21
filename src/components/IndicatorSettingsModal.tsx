@@ -32,7 +32,7 @@ const INDICATOR_TITLES: Record<keyof IndicatorConfig, string> = {
   sma200: "Simple Moving Average (SMA)",
   rsi: "Relative Strength Index (RSI)",
   vrvp: "Visible Range Volume Profile (VRVP)",
-  tradeLevels: "Backtester · Entry / TP / SL",
+  tradeLevels: "Model · Real-Data Entry / TP / SL",
   orderBlocks: "SMC Order Blocks",
   volume: "Volume Histogram",
   vwap: "Session VWAP",
@@ -1262,19 +1262,19 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
 
               {indicatorKey === "tradeLevels" && (
                 <>
-                  <SectionHeading title="BACKTESTER & ENTRY ENGINE" first />
+                  <SectionHeading title="REAL-DATA MODEL ENGINE" first />
                   <VelaCheckbox
-                    label="Auto Close & New Entry on SL / Full TP"
+                    label="Auto Re-enter After Exit"
                     checked={draft.tradeLevels.autoReenterOnExit}
-                    tip="Automatically closes the trade when SL or full TP3 is hit, updates Backtester Win Rate, and opens a fresh Entry on the next signal."
+                    tip="Stops and full targets always close the trade. When enabled, the model may enter at the next candle open as soon as its factor score is still above threshold after an exit; otherwise it waits for a fresh threshold crossing."
                     onChange={(checked) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, autoReenterOnExit: checked } }))
                     }
                   />
                   <VelaCheckbox
-                    label="Show Backtester Win Rate"
+                    label="Show Model Win Rate"
                     checked={draft.tradeLevels.showWinRate}
-                    tip="Display real Win Rate %, Wins/Losses, Net R, and Profit Factor from closed historical trades."
+                    tip="Display win rate, wins/losses, net R and profit factor from closed trades only. Entries fill at the next candle open and every trade deducts the modeled round-trip cost."
                     onChange={(checked) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, showWinRate: checked } }))
                     }
@@ -1282,7 +1282,7 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                   <VelaCheckbox
                     label="Show Closed Trade Markers"
                     checked={draft.tradeLevels.showHistoryMarks}
-                    tip="Plot compact TP3 Win and SL Loss exit badges for closed backtester trades on the chart."
+                    tip="Plot compact exit badges for closed model trades on the chart."
                     onChange={(checked) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, showHistoryMarks: checked } }))
                     }
@@ -1296,13 +1296,37 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                     }
                   />
 
-                  <SectionHeading title="RISK & TAKE PROFIT TARGETS" />
+                  <SectionHeading title="SIGNAL CONFLUENCE & EXECUTION COST" />
+                  <VelaNumberRow
+                    label="Entry Score Threshold"
+                    value={draft.tradeLevels.entryThreshold}
+                    min={0.1}
+                    max={0.9}
+                    step={0.05}
+                    tip="Minimum absolute multi-factor score (EMA trend, slope, RSI momentum and 20-bar breakout). A signal is evaluated at each closed candle and executed at the next candle open."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, entryThreshold: Math.max(0.1, Math.min(0.9, Number(v.toFixed(2)))) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Round-trip Cost (R)"
+                    value={draft.tradeLevels.costR}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    tip="Spread, slippage and commission modeled as a deduction from every closed trade, expressed in initial-risk R."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, costR: Math.max(0, Math.min(1, Number(v.toFixed(2)))) } }))
+                    }
+                  />
+
+                  <SectionHeading title="RISK & SCALE-OUT TAKE PROFIT" />
                   <VelaNumberRow
                     label="ATR Length"
                     value={draft.tradeLevels.atrLength}
                     min={5}
                     max={50}
-                    tip="ATR lookback period used to size stop loss distance."
+                    tip="ATR lookback period used for the initial stop and for the multi-factor model score."
                     onChange={(v) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, atrLength: Math.max(5, Math.round(v)) } }))
                     }
@@ -1324,7 +1348,7 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                     min={0.5}
                     max={5}
                     step={0.5}
-                    tip="Risk-to-reward multiple for TP1."
+                    tip="First target in R. Closes one third of the position and moves the runner's stop to breakeven."
                     onChange={(v) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, tp1RR: Math.max(0.5, Number(v.toFixed(2))) } }))
                     }
@@ -1335,7 +1359,7 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                     min={1}
                     max={8}
                     step={0.5}
-                    tip="Risk-to-reward multiple for TP2."
+                    tip="Second target in R. Closes another third and trails the runner's stop to TP1."
                     onChange={(v) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, tp2RR: Math.max(1, Number(v.toFixed(2))) } }))
                     }
@@ -1346,7 +1370,7 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                     min={1.5}
                     max={12}
                     step={0.5}
-                    tip="Full Take Profit target that closes the trade, banks full profit, and unlocks a new Entry."
+                    tip="Final target in R. Closes the last third and completes the trade. Every target uses real candle highs/lows; ambiguous same-candle stop/target touches are resolved conservatively."
                     onChange={(v) =>
                       setDraft((d) => ({ ...d, tradeLevels: { ...d.tradeLevels, tp3RR: Math.max(1.5, Number(v.toFixed(2))) } }))
                     }

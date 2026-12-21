@@ -451,27 +451,35 @@ export const RightPanels: React.FC<RightPanelsProps> = ({
                         {formatPrice(lastCandle.close, market.decimals)}
                       </span>
                     </div>
-                    <div className="border-t border-tv-border my-1 pt-1 flex justify-between">
-                      <span className="font-sans text-tv-fg-muted">Buy Volume</span>
-                      <span className="text-tv-up">{lastCandle.buyVolume.toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-sans text-tv-fg-muted">Sell Volume</span>
-                      <span className="text-tv-down">{lastCandle.sellVolume.toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="font-sans text-tv-fg-muted">Volume Delta</span>
-                      <span
-                        className={
-                          lastCandle.buyVolume - lastCandle.sellVolume >= 0
-                            ? "text-tv-up font-semibold"
-                            : "text-tv-down font-semibold"
-                        }
-                      >
-                        {lastCandle.buyVolume - lastCandle.sellVolume >= 0 ? "+" : ""}
-                        {(lastCandle.buyVolume - lastCandle.sellVolume).toLocaleString()}
-                      </span>
-                    </div>
+                    {lastCandle.orderFlowAvailable ? (
+                      <>
+                        <div className="border-t border-tv-border my-1 pt-1 flex justify-between">
+                          <span className="font-sans text-tv-fg-muted">Buy Volume</span>
+                          <span className="text-tv-up">{lastCandle.buyVolume.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-sans text-tv-fg-muted">Sell Volume</span>
+                          <span className="text-tv-down">{lastCandle.sellVolume.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="font-sans text-tv-fg-muted">Volume Delta</span>
+                          <span
+                            className={
+                              lastCandle.buyVolume - lastCandle.sellVolume >= 0
+                                ? "text-tv-up font-semibold"
+                                : "text-tv-down font-semibold"
+                            }
+                          >
+                            {lastCandle.buyVolume - lastCandle.sellVolume >= 0 ? "+" : ""}
+                            {(lastCandle.buyVolume - lastCandle.sellVolume).toLocaleString()}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="border-t border-tv-border my-1 pt-2 font-sans text-[10px] text-tv-fg-muted">
+                        Trade-side volume is not provided by this feed.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -484,7 +492,7 @@ export const RightPanels: React.FC<RightPanelsProps> = ({
                   {(
                     [
                       ["smartSignals", "Smart Money Signals"],
-                      ["tradeLevels", "Entry / TP / SL Position"],
+                      ["tradeLevels", "Model · Entry / TP / SL"],
                       ["orderBlocks", "Institutional Order Blocks"],
                       ["emaRibbon", "EMA 20 / 50 Trend Cloud"],
                       ["bollinger", "Bollinger Bands (20, 2)"],

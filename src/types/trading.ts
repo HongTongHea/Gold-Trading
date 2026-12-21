@@ -94,6 +94,7 @@ export interface Candle {
   volume: number;
   buyVolume: number;
   sellVolume: number;
+  orderFlowAvailable?: boolean;
 }
 
 export interface MarketSymbol {
@@ -258,6 +259,8 @@ export interface IndicatorSettings {
     tp1RR: number;
     tp2RR: number;
     tp3RR: number;
+    entryThreshold: number;
+    costR: number;
     autoReenterOnExit: boolean;
     showWinRate: boolean;
     showHistoryMarks: boolean;
@@ -379,7 +382,9 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
     tp1RR: 1,
     tp2RR: 2,
     tp3RR: 3,
-    autoReenterOnExit: true,
+    entryThreshold: 0.4,
+    costR: 0.05,
+    autoReenterOnExit: false,
     showWinRate: true,
     showHistoryMarks: true,
     showPriceOnLines: false,

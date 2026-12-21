@@ -499,6 +499,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             tp1RR: indicatorSettings.tradeLevels.tp1RR,
             tp2RR: indicatorSettings.tradeLevels.tp2RR,
             tp3RR: indicatorSettings.tradeLevels.tp3RR,
+            entryThreshold: indicatorSettings.tradeLevels.entryThreshold,
+            costR: indicatorSettings.tradeLevels.costR,
             autoReenterOnExit: indicatorSettings.tradeLevels.autoReenterOnExit,
           })
         : null,
@@ -544,10 +546,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const sma200Series = useMemo(
     () =>
       cell.indicators.sma200
-        ? computeSMA(
-            candles,
-            Math.min(indicatorSettings.sma200.length, Math.max(10, Math.floor(candles.length * 0.8)))
-          )
+        ? computeSMA(candles, indicatorSettings.sma200.length)
         : [],
     [candles, cell.indicators.sma200, indicatorSettings.sma200.length]
   );
@@ -612,8 +611,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     [candles, cell.indicators.macd, indicatorSettings.macd]
   );
   const cvdData = useMemo(
-    () => (cell.indicators.cvd ? computeCVD(candles) : null),
-    [candles, cell.indicators.cvd]
+    () => (cell.indicators.cvd ? computeCVD(candles, indicatorSettings.cvd.anchor) : null),
+    [candles, cell.indicators.cvd, indicatorSettings.cvd.anchor]
   );
   const volumeBubbles = useMemo(
     () =>
@@ -995,13 +994,18 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         const y = priceToY(b.price);
         if (y < 4 || y > mainH - 4) continue;
         const totalW = (b.vol / maxBinVol) * maxProfileW;
-        const buyW = (b.buyVol / Math.max(b.vol, 1)) * totalW;
+        const buyW = b.orderFlowAvailable ? (b.buyVol / Math.max(b.vol, 1)) * totalW : 0;
         const sellW = totalW - buyW;
         const highlightPoc = b.isPoc && indicatorSettings.vrvp.showPoc;
-        ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.45)" : "rgba(8, 153, 129, 0.24)";
-        ctx.fillRect(plotW - totalW, y - binH / 2, buyW, binH);
-        ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.65)" : "rgba(242, 54, 69, 0.24)";
-        ctx.fillRect(plotW - sellW, y - binH / 2, sellW, binH);
+        if (b.orderFlowAvailable) {
+          ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.45)" : "rgba(8, 153, 129, 0.24)";
+          ctx.fillRect(plotW - totalW, y - binH / 2, buyW, binH);
+          ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.65)" : "rgba(242, 54, 69, 0.24)";
+          ctx.fillRect(plotW - sellW, y - binH / 2, sellW, binH);
+        } else {
+          ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.52)" : "rgba(148, 163, 184, 0.30)";
+          ctx.fillRect(plotW - totalW, y - binH / 2, totalW, binH);
+        }
         if (highlightPoc) {
           ctx.strokeStyle = "rgba(245, 158, 11, 0.75)";
           ctx.lineWidth = 1.2;
@@ -1824,12 +1828,16 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       }
     }
 
-    // 8b. Real-Time Backtester & Active Signal Entry / TP1-TP3 / Stop Loss Levels
-    if (isIndVisible("tradeLevels") && displayedSetup) {
+    // 8b. Causal Real-Data Model & Active Entry / TP1-TP3 / Stop Loss Levels
+    if (
+      isIndVisible("tradeLevels") &&
+      displayedSetup &&
+      displayedSetup.status !== "WAITING"
+    ) {
       const setup = displayedSetup;
       const tlCfg = indicatorSettings.tradeLevels;
 
-      // Historical closed backtester trade markers (TP3 Win / SL Loss auto-closed)
+      // Historical closed model trade markers (scale-out exits, costs included)
       if (tlCfg.showHistoryMarks && setup.backtest.closedTrades.length > 0) {
         for (const tr of setup.backtest.closedTrades) {
           if (tr.exitIndex < firstIdx || tr.exitIndex > lastIdx) continue;
@@ -2443,6 +2451,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
       // 11d. Cumulative Volume Delta (CVD) Sub-pane
       if (paneKind === "cvd" && cvdData) {
+        if (!cvdData.available) {
+          ctx.fillStyle = palette.text;
+          ctx.font = "500 10px JetBrains Mono, monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+          ctx.fillText("CVD unavailable: this feed has no trade-side volume data", 10, paneTop + 6);
+          return;
+        }
         let minC = Infinity;
         let maxC = -Infinity;
         let maxAbsD = 1;
@@ -2563,7 +2579,12 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // Right-axis price tags for Signal Entry / TP1-TP3 / SL (only when Show Prices on Chart Lines is enabled)
-    if (isIndVisible("tradeLevels") && indicatorSettings.tradeLevels.showPriceOnLines && displayedSetup) {
+    if (
+      isIndVisible("tradeLevels") &&
+      indicatorSettings.tradeLevels.showPriceOnLines &&
+      displayedSetup &&
+      displayedSetup.status !== "WAITING"
+    ) {
       const axisLevels = [
         { p: displayedSetup.tp3, color: "#089981" },
         { p: displayedSetup.tp2, color: "#089981" },
@@ -3918,13 +3939,21 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             mobileIndRows.push({
               key: "tradeLevels",
               label: displayedSetup
-                ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Backtester${
+                ? `${
+                    displayedSetup.status === "WAITING"
+                      ? "MODEL · FLAT"
+                      : `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · MODEL`
+                  }${
                     displayedSetup.backtest.totalTrades > 0
                       ? ` (${displayedSetup.backtest.winRatePct.toFixed(0)}% WR)`
                       : ""
                   }`
-                : "Backtester · Entry / TP / SL",
-              dot: displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up",
+                : "Model · Collecting real candles",
+              dot: !displayedSetup || displayedSetup.status === "WAITING"
+                ? "bg-tv-fg-muted"
+                : displayedSetup.side === "sell"
+                  ? "bg-tv-down"
+                  : "bg-tv-up",
             });
           }
           if (cell.indicators.chochSweep) mobileIndRows.push({ key: "chochSweep", label: "CHoCH Sweep", dot: "bg-emerald-400" });
@@ -4156,23 +4185,31 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 >
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
-                      displayedSetup?.side === "sell" ? "bg-tv-down" : "bg-tv-up"
+                      !displayedSetup || displayedSetup.status === "WAITING"
+                        ? "bg-tv-fg-muted"
+                        : displayedSetup.side === "sell"
+                          ? "bg-tv-down"
+                          : "bg-tv-up"
                     }`}
                   />
                   <span>
                     {displayedSetup
-                      ? `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · Backtester${
+                      ? `${
+                          displayedSetup.status === "WAITING"
+                            ? "MODEL · FLAT"
+                            : `${displayedSetup.side === "buy" ? "BUY" : "SELL"} · MODEL`
+                        }${
                           indicatorSettings.tradeLevels.showWinRate && displayedSetup.backtest.totalTrades > 0
                             ? ` (${displayedSetup.backtest.winRatePct.toFixed(1)}% WR)`
                             : ""
                         }`
-                      : "Backtester · Entry / TP / SL"}
+                      : "Model · Collecting real candles"}
                   </span>
                   {onToggleIndicatorVisibility && (
                     <button
                       type="button"
                       onClick={() => onToggleIndicatorVisibility("tradeLevels")}
-                      title={isHidden ? "Show Backtester" : "Hide Backtester"}
+                      title={isHidden ? "Show Model" : "Hide Model"}
                       className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
                     >
                       {isHidden ? <EyeOff className="w-2.5 h-2.5" /> : <Eye className="w-2.5 h-2.5" />}
@@ -4182,7 +4219,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenIndicatorSettings("tradeLevels")}
-                      title="Backtester Settings"
+                      title="Model Settings"
                       className="p-0.5 rounded text-tv-fg-muted hover:text-tv-fg hover:bg-tv-hover transition"
                     >
                       <Settings className="w-2.5 h-2.5" />
@@ -4191,7 +4228,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleIndicator("tradeLevels")}
-                    title="Remove Backtester"
+                    title="Remove Model"
                     className="p-0.5 rounded text-tv-fg-muted hover:text-tv-down transition"
                   >
                     <X className="w-2.5 h-2.5" />
@@ -4415,10 +4452,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         />
       )}
 
-      {/* Real-Time Backtester Win Rate & Active Signal Position HUD (Auto-Closes on SL / Full TP3) */}
+      {/* Real-Time Model HUD: closed-candle Net R, next-open execution and scale-out targets */}
       {isIndVisible("tradeLevels") && displayedSetup && !isMultiLayout && (() => {
         const tlCfg = indicatorSettings.tradeLevels;
         const bt = displayedSetup.backtest;
+        const isWaiting = displayedSetup.status === "WAITING";
         const totalSpan = Math.max(displayedSetup.risk * (tlCfg.tp3RR + 1), 1e-6);
         const rawProgress = ((displayedSetup.livePoints + displayedSetup.risk) / totalSpan) * 100;
         const progressPct = Math.max(0, Math.min(100, rawProgress));
@@ -4448,21 +4486,33 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
                   className={`w-2 h-2 rounded-full shrink-0 ${
-                    displayedSetup.side === "buy" ? "bg-tv-up" : "bg-tv-down"
+                    isWaiting
+                      ? "bg-tv-fg-muted"
+                      : displayedSetup.side === "buy"
+                        ? "bg-tv-up"
+                        : "bg-tv-down"
                   }`}
                 />
                 <span
                   className={`font-bold tracking-wide text-[10.5px] whitespace-nowrap ${
-                    displayedSetup.side === "buy" ? "text-tv-up" : "text-tv-down"
+                    isWaiting
+                      ? "text-tv-fg-secondary"
+                      : displayedSetup.side === "buy"
+                        ? "text-tv-up"
+                        : "text-tv-down"
                   }`}
                 >
-                  {signalHudCollapsed
-                    ? displayedSetup.side === "buy"
-                      ? "BUY"
-                      : "SELL"
-                    : displayedSetup.side === "buy"
-                      ? "BUY ENTRY"
-                      : "SELL ENTRY"}
+                  {isWaiting
+                    ? signalHudCollapsed
+                      ? "MODEL"
+                      : "MODEL · FLAT"
+                    : signalHudCollapsed
+                      ? displayedSetup.side === "buy"
+                        ? "BUY"
+                        : "SELL"
+                      : displayedSetup.side === "buy"
+                        ? "BUY ENTRY"
+                        : "SELL ENTRY"}
                 </span>
                 {signalHudCollapsed && tlCfg.showWinRate && bt.totalTrades > 0 && (
                   <span className="font-mono text-[10px] font-semibold text-emerald-400 whitespace-nowrap">
@@ -4474,7 +4524,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
                   className={`px-1.5 py-0.5 rounded text-[9px] font-bold font-mono ${
-                    displayedSetup.status === "SL HIT"
+                    isWaiting
+                      ? "bg-tv-fg-muted/20 text-tv-fg-secondary"
+                      : displayedSetup.status === "SL HIT"
                       ? "bg-tv-down/20 text-tv-down"
                       : displayedSetup.status.startsWith("TP")
                         ? "bg-tv-up/20 text-tv-up"
@@ -4484,7 +4536,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                   {displayedSetup.status}
                 </span>
                 <span
-                  title={signalHudCollapsed ? "Expand Backtester Panel" : "Minimize Backtester Panel"}
+                  title={signalHudCollapsed ? "Expand Model Panel" : "Minimize Model Panel"}
                   className="text-tv-fg-muted hover:text-tv-fg text-[12px] leading-none px-0.5"
                 >
                   {signalHudCollapsed ? "+" : "−"}
@@ -4494,12 +4546,12 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
 
             {!signalHudCollapsed && (
               <div className="p-2.5 space-y-2 font-mono tabular-nums">
-                {/* Backtester Win Rate Stats Banner */}
+                {/* Model Win Rate Stats Banner (net of modeled costs) */}
                 {tlCfg.showWinRate && (
                   <div className="rounded-lg bg-tv-bg/85 border border-tv-border px-2 py-1.5 space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="font-sans text-[9.5px] uppercase tracking-wider text-tv-fg-muted font-semibold">
-                        Backtester Win Rate
+                        Model Win Rate · Net R
                       </span>
                       <span
                         className={`text-[12px] font-bold ${
@@ -4530,13 +4582,18 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                           }`}
                         >
                           {bt.lastClosed.exitReason} ({bt.lastClosed.rMultiple >= 0 ? "+" : ""}
-                          {bt.lastClosed.rMultiple.toFixed(1)}R) → New Entry
+                          {bt.lastClosed.rMultiple.toFixed(1)}R)
                         </span>
                       </div>
                     )}
+                    <div className="pt-1 border-t border-tv-border/60 text-[8.5px] font-sans text-tv-fg-muted">
+                      {bt.barsAnalyzed} real candles · next-open fills · {bt.costModeledR.toFixed(2)}R cost
+                    </div>
                   </div>
                 )}
 
+                {!isWaiting && (
+                  <>
                 {/* Active Entry R-Multiple & Percentage */}
                 <div className="grid grid-cols-2 gap-2">
                   <div className="rounded-lg bg-tv-bg/80 border border-tv-border px-2 py-1.5">
@@ -4590,9 +4647,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 <div className="border-t border-tv-border/80 pt-1.5 space-y-1 text-[10.5px]">
                   {(
                     [
-                      { key: "tp1", label: `TP1 (${tlCfg.tp1RR}R)`, hit: displayedSetup.tp1Hit },
-                      { key: "tp2", label: `TP2 (${tlCfg.tp2RR}R)`, hit: displayedSetup.tp2Hit },
-                      { key: "tp3", label: `Full TP3 (${tlCfg.tp3RR}R)`, hit: displayedSetup.tp3Hit },
+                      { key: "tp1", label: `TP1 (${tlCfg.tp1RR}R · 1/3)`, hit: displayedSetup.tp1Hit },
+                      { key: "tp2", label: `TP2 (${tlCfg.tp2RR}R · 1/3)`, hit: displayedSetup.tp2Hit },
+                      { key: "tp3", label: `TP3 (${tlCfg.tp3RR}R · 1/3)`, hit: displayedSetup.tp3Hit },
                     ] as const
                   ).map((tp) => (
                     <div
@@ -4605,18 +4662,31 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                           tp.hit ? "text-tv-up" : "text-tv-fg-muted"
                         }`}
                       >
-                        {tp.hit ? "HIT ✓" : tp.key === "tp3" ? "Close & Re-enter" : "Active"}
+                        {tp.hit ? "HIT ✓" : tp.key === "tp3" ? "Closes runner" : "Pending"}
                       </span>
                     </div>
                   ))}
 
                   <div className="flex items-center justify-between px-1 pt-1 border-t border-tv-border/60">
-                    <span className="text-tv-down">Stop Loss (-1R)</span>
+                    <span className="text-tv-down">
+                      Stop {displayedSetup.tp2Hit ? "@ TP1" : displayedSetup.tp1Hit ? "@ BE" : "(-1R)"}
+                    </span>
                     <span className="text-[10px] font-semibold text-tv-down/90">
-                      Auto Close &amp; Re-enter
+                      {tlCfg.autoReenterOnExit ? "Auto re-entry on signal" : "Wait for fresh signal"}
                     </span>
                   </div>
                 </div>
+                  </>
+                )}
+
+                {isWaiting && (
+                  <div className="rounded-lg bg-tv-bg/80 border border-tv-border px-2.5 py-2 font-sans text-[10px] leading-relaxed text-tv-fg-secondary">
+                    <span className="font-semibold text-tv-fg">No open position.</span>{" "}
+                    The model is flat and waits for a fresh closed-candle score
+                    {tlCfg.autoReenterOnExit ? " above threshold." : ` ≥ ${tlCfg.entryThreshold.toFixed(2)}.`}{" "}
+                    A new entry executes at the next candle open.
+                  </div>
+                )}
               </div>
             )}
           </div>

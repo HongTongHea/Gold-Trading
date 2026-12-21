@@ -16,6 +16,7 @@ A high-performance Next.js (App Router + TypeScript + Tailwind CSS) trading and 
   - EMA 20 / 50 Gold Trend Ribbon
   - Bollinger Bands (20, 2)
   - Volume Histogram & RSI (14) sub-pane oscillator
+  - **Real-Data Model (`Model · Real-Data Entry / TP / SL`)**: causal multi-factor score on every real candle (EMA trend, slope, RSI momentum and prior-bar breakout), **next-candle-open execution**, ATR stop, 3-way TP1/TP2/TP3 scale-out, breakeven/TP1 stop progression, modeled round-trip cost, and conservative same-candle stop/target handling. Works on every supported market and timeframe without requiring order-flow volume.
 - **Full Drawing Toolbar**: Trendline, Horizontal Level, Fibonacci Retracement, Supply/Demand Box, Long & Short Risk/Reward Tool, Price/Bar Ruler, Text Annotations, Magnet Snap (OHLC), Hide/Show, and Clear.
 - **Right Utility Rail & Sliding Panels**:
   - **Gold & Metals Watchlist** with live sparklines and London / NY session badges
@@ -23,7 +24,7 @@ A high-performance Next.js (App Router + TypeScript + Tailwind CSS) trading and 
   - **Quant AI Gold Strategist** analyzing live chart state with one-click indicator & strategy overlays
   - **Live Price Alerts** with automatic toast triggers
   - **Object Tree & Live Candle Data Window** (including Orderflow Delta)
-- **Collapsible Bottom Trading Terminal**: Live Open Positions (with on-chart Entry/TP/SL lines & real-time P&L), Pending Limit/Stop Orders, Closed Trade History, and an interactive **Strategy Backtester** with an SVG Equity Curve.
+- **Collapsible Bottom Trading Terminal**: Live Open Positions (with on-chart Entry/TP/SL lines & real-time P&L), Pending Limit/Stop Orders, Closed Trade History, and an interactive **Strategy Backtester / Model** with an SVG Equity Curve.
 
 ## Getting Started
 

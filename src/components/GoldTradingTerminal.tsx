@@ -219,9 +219,10 @@ function applyLiveTickToSeries(
       high: Math.max(last.close, livePrice),
       low: Math.min(last.close, livePrice),
       close: livePrice,
-      volume: 1,
-      buyVolume: livePrice >= last.close ? 1 : 0,
-      sellVolume: livePrice < last.close ? 1 : 0,
+      volume: 0,
+      buyVolume: 0,
+      sellVolume: 0,
+      orderFlowAvailable: false,
     });
     return copy.length > 260 ? copy.slice(-260) : copy;
   }
@@ -500,6 +501,15 @@ export const GoldTradingTerminal: React.FC = () => {
             tradeLevels: {
               ...DEFAULT_INDICATOR_SETTINGS.tradeLevels,
               ...(saved.indicatorSettings.tradeLevels ?? {}),
+              // The pre-model backtester had no score threshold. Migrate that
+              // legacy setting to the model's safer fresh-signal defaults once;
+              // after this field exists, the user's own choices are preserved.
+              ...(saved.indicatorSettings.tradeLevels?.entryThreshold == null
+                ? {
+                    entryThreshold: DEFAULT_INDICATOR_SETTINGS.tradeLevels.entryThreshold,
+                    autoReenterOnExit: DEFAULT_INDICATOR_SETTINGS.tradeLevels.autoReenterOnExit,
+                  }
+                : {}),
             },
             properties: {
               ...DEFAULT_INDICATOR_SETTINGS.properties,

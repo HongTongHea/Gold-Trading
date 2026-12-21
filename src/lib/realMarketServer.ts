@@ -243,16 +243,21 @@ export async function fetchBinanceCandles(
     const low = parseFloat(String(row[3]));
     const close = parseFloat(String(row[4]));
     const volume = parseFloat(String(row[5])) || 0;
-    const takerBuyVol = parseFloat(String(row[9])) || volume * 0.5;
+    const rawTakerBuyVol = parseFloat(String(row[9]));
+    const orderFlowAvailable = Number.isFinite(rawTakerBuyVol) && rawTakerBuyVol >= 0;
+    const takerBuyVol = orderFlowAvailable
+      ? Math.min(volume, rawTakerBuyVol)
+      : 0;
     return {
       time: Math.floor(Number(row[0]) / 1000),
       open: roundTo(open, decimals),
       high: roundTo(high, decimals),
       low: roundTo(low, decimals),
       close: roundTo(close, decimals),
-      volume: Math.round(volume * 100) / 100,
-      buyVolume: Math.round(takerBuyVol * 100) / 100,
-      sellVolume: Math.max(0, Math.round((volume - takerBuyVol) * 100) / 100),
+      volume: Math.max(0, volume),
+      buyVolume: takerBuyVol,
+      sellVolume: Math.max(0, volume - takerBuyVol),
+      orderFlowAvailable,
     };
   });
 
@@ -354,8 +359,13 @@ function aggregateCandles(candles: Candle[], groupSize: number, decimals: number
       low: roundTo(Math.min(...chunk.map((c) => c.low)), decimals),
       close: roundTo(chunk[chunk.length - 1].close, decimals),
       volume: Math.round(chunk.reduce((s, c) => s + c.volume, 0)),
-      buyVolume: Math.round(chunk.reduce((s, c) => s + c.buyVolume, 0)),
-      sellVolume: Math.round(chunk.reduce((s, c) => s + c.sellVolume, 0)),
+      buyVolume: chunk.every((c) => c.orderFlowAvailable)
+        ? Math.round(chunk.reduce((s, c) => s + c.buyVolume, 0))
+        : 0,
+      sellVolume: chunk.every((c) => c.orderFlowAvailable)
+        ? Math.round(chunk.reduce((s, c) => s + c.sellVolume, 0))
+        : 0,
+      orderFlowAvailable: chunk.every((c) => c.orderFlowAvailable),
     });
   }
   return out;
@@ -395,8 +405,6 @@ export async function fetchYahooChart(
     const c = q.close?.[i];
     if (o == null || h == null || l == null || c == null) continue;
     const rawVol = Math.max(0, q.volume?.[i] ?? 0);
-    const range = Math.max(h - l, 1e-6);
-    const bullRatio = Math.max(0.15, Math.min(0.85, (c - l) / range));
     parsed.push({
       time: ts[i],
       open: roundTo(o, decimals),
@@ -404,8 +412,9 @@ export async function fetchYahooChart(
       low: roundTo(l, decimals),
       close: roundTo(c, decimals),
       volume: Math.round(rawVol),
-      buyVolume: Math.round(rawVol * bullRatio),
-      sellVolume: Math.round(rawVol * (1 - bullRatio)),
+      buyVolume: 0,
+      sellVolume: 0,
+      orderFlowAvailable: false,
     });
   }
   if (!parsed.length) return null;

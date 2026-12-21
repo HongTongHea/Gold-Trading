@@ -361,10 +361,7 @@ export function generateHistoricalCandles(
     const low = Math.max(market.pipSize * 5, bodyMin - wickDown);
 
     const baseVol = 420 + Math.abs(delta / vol) * 980 + rand() * 640;
-    const bullRatio = close >= open ? 0.54 + rand() * 0.26 : 0.22 + rand() * 0.25;
     const volume = Math.round(baseVol);
-    const buyVolume = Math.round(volume * bullRatio);
-    const sellVolume = volume - buyVolume;
 
     candles.push({
       time,
@@ -373,8 +370,9 @@ export function generateHistoricalCandles(
       low: roundTo(low, market.decimals),
       close: roundTo(close, market.decimals),
       volume,
-      buyVolume,
-      sellVolume,
+      buyVolume: 0,
+      sellVolume: 0,
+      orderFlowAvailable: false,
     });
 
     price = close;
@@ -515,7 +513,7 @@ export interface LiveSignalSetup {
   nextTpLabel: "TP1" | "TP2" | "TP3" | "ALL TP HIT";
   nextTpPrice: number;
   nextTpDistance: number;
-  status: "ACTIVE" | "TP1 HIT" | "TP2 HIT" | "TP3 HIT" | "SL HIT";
+  status: "ACTIVE" | "TP1 HIT" | "TP2 HIT" | "TP3 HIT" | "SL HIT" | "WAITING";
   backtest: LiveBacktestStats;
 }
 
@@ -527,7 +525,11 @@ export interface ClosedBacktestTrade {
   exitPrice: number;
   exitReason: "TP3" | "TP2->SL" | "TP1->SL" | "SL";
   outcome: "win" | "loss";
+  /** Net result for a full initial-risk position, after modeled round-trip cost. */
   rMultiple: number;
+  /** Result before the modeled round-trip cost. */
+  grossR: number;
+  barsHeld: number;
 }
 
 export interface LiveBacktestStats {
@@ -537,6 +539,14 @@ export interface LiveBacktestStats {
   winRatePct: number;
   netR: number;
   profitFactor: number;
+  /** Average net R per closed trade. */
+  expectancyR: number;
+  /** Largest peak-to-trough decline of cumulative net R. */
+  maxDrawdownR: number;
+  /** Round-trip cost (in initial-risk R) deducted from every closed trade. */
+  costModeledR: number;
+  /** Number of valid real candles used by the sequential model. */
+  barsAnalyzed: number;
   lastClosed: ClosedBacktestTrade | null;
   closedTrades: ClosedBacktestTrade[];
 }
@@ -596,12 +606,33 @@ export function computeSmartSignals(candles: Candle[]): SmartSignal[] {
   return signals;
 }
 
+const MODEL_SCALE_OUT_WEIGHT = 1 / 3;
+const MODEL_MIN_HISTORY = 60;
+
+function clampModelValue(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
 /**
- * Stateful sequential Backtester + Live Signal Engine:
- * - Walks chronologically across all candles
- * - Auto-closes trades immediately on Stop Loss (SL) or Full Take Profit (TP3)
- * - Records every closed trade to compute real Win Rate %, Wins/Losses, Net R & Profit Factor
- * - Immediately opens a fresh new Entry on the next confirmed signal after SL or Full TP close
+ * Real-data Model engine — causal, sequential and instrument-agnostic.
+ *
+ * Execution contract (all steps deliberately avoid hindsight):
+ * 1. A closed candle produces a factor score from EMA trend, trend slope, RSI
+ *    momentum and a prior-20-bar breakout. Volume is intentionally not required
+ *    because metals/FX/index feeds do not provide reliable trade-side volume.
+ * 2. A signal is executed at the NEXT candle's open, never at the signal close.
+ * 3. Every later candle is evaluated in OHLC order. If stop and target are both
+ *    inside one candle, the stop is assumed first unless the candle OPENED
+ *    beyond a target (then that target is filled at the open first).
+ * 4. Each TP exits one third. After TP1 the runner stop moves to breakeven;
+ *    after TP2 it moves to TP1; TP3 closes the final third.
+ * 5. Every closed trade is charged `costR` (round-trip spread/slippage/commission,
+ *    expressed in initial-risk R).
+ *
+ * The score uses only OHLC data, so the same model runs on every real market
+ * and every timeframe without requiring buy/sell volume or order-flow fields.
+ * While flat it returns status "WAITING" with the real backtest stats and a
+ * non-traded bias/level preview; no forced entry is added to the live edge.
  */
 export function computeLiveSignalSetup(
   candles: Candle[],
@@ -613,34 +644,85 @@ export function computeLiveSignalSetup(
     tp2RR?: number;
     tp3RR?: number;
     autoReenterOnExit?: boolean;
+    entryThreshold?: number;
+    costR?: number;
   }
 ): LiveSignalSetup | null {
-  if (candles.length < 15) return null;
-
-  const atrLen = Math.max(5, opts?.atrLength ?? 14);
-  const stopMult = Math.max(0.5, opts?.stopAtrMult ?? 1.25);
-  const tp1RR = Math.max(0.5, opts?.tp1RR ?? 1);
+  const atrLen = clampModelValue(Math.round(opts?.atrLength ?? 14), 5, 50);
+  const stopMult = clampModelValue(opts?.stopAtrMult ?? 1.25, 0.5, 5);
+  const tp1RR = clampModelValue(opts?.tp1RR ?? 1, 0.5, 5);
   const tp2RR = Math.max(tp1RR + 0.25, opts?.tp2RR ?? 2);
   const tp3RR = Math.max(tp2RR + 0.25, opts?.tp3RR ?? 3);
-  const autoReenter = opts?.autoReenterOnExit ?? true;
+  const autoReenter = opts?.autoReenterOnExit ?? false;
+  const threshold = clampModelValue(opts?.entryThreshold ?? 0.4, 0.1, 0.9);
+  const costR = clampModelValue(opts?.costR ?? 0.05, 0, 1);
 
-  const emaFast = computeEMA(candles, 9);
-  const emaSlow = computeEMA(candles, 21);
-  const rsiSeries = computeRSI(candles, 14);
-  const atrSeries = computeATR(candles, atrLen);
-  const signals = computeSmartSignals(candles);
-  const signalAt = new Map<number, SmartSignal>();
-  for (const s of signals) signalAt.set(s.index, s);
+  // Keep original indices for chart markers, but only let valid, ordered candles
+  // participate in the model. This guards against null/duplicate feed rows.
+  const bars: Candle[] = [];
+  const sourceIndices: number[] = [];
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (!c || ![c.time, c.open, c.high, c.low, c.close].every(Number.isFinite)) continue;
+    if (c.open <= 0 || c.high <= 0 || c.low <= 0 || c.close <= 0) continue;
+    if (c.high < Math.max(c.open, c.close) || c.low > Math.min(c.open, c.close)) continue;
+    if (c.high <= 0 || c.low <= 0) continue;
+    if (bars.length > 0 && c.time <= bars[bars.length - 1].time) continue;
+    bars.push(c);
+    sourceIndices.push(i);
+  }
+  const n = bars.length;
+  if (n < MODEL_MIN_HISTORY) return null;
 
-  const lastIdx = candles.length - 1;
-  const lastCandle = candles[lastIdx];
+  const emaFast = computeEMA(bars, 21);
+  const emaSlow = computeEMA(bars, 55);
+  const rsiSeries = computeRSI(bars, 14);
+  const atrSeries = computeATR(bars, atrLen);
+  const scores: (number | null)[] = new Array(n).fill(null);
 
-  interface ActiveTrade {
+  for (let i = 59; i < n; i++) {
+    const f = emaFast[i];
+    const s = emaSlow[i];
+    const atr = atrSeries[i];
+    if (f == null || s == null || atr == null || atr <= 0) continue;
+    const c = bars[i];
+    const a = Math.max(atr, c.close * 1e-6);
+
+    const trend = clampModelValue((f - s) / (a * 1.4), -1, 1);
+    const prevSlow = emaSlow[i - 5];
+    const slope =
+      prevSlow == null ? 0 : clampModelValue((s - prevSlow) / (a * 0.75), -1, 1);
+
+    const rsiVal = rsiSeries[i] ?? 50;
+    const momentum = clampModelValue((rsiVal - 50) / 25, -1, 1);
+
+    // Prior-20-bar breakout uses bars strictly before this candle so the score
+    // is fully known at this candle's close (no look-ahead).
+    let priorHigh = -Infinity;
+    let priorLow = Infinity;
+    const lookback = Math.min(20, i);
+    for (let k = i - lookback; k < i; k++) {
+      priorHigh = Math.max(priorHigh, bars[k].high);
+      priorLow = Math.min(priorLow, bars[k].low);
+    }
+    let breakout = 0;
+    if (c.close > priorHigh) breakout = clampModelValue((c.close - priorHigh) / a, 0, 1);
+    else if (c.close < priorLow) breakout = -clampModelValue((priorLow - c.close) / a, 0, 1);
+
+    scores[i] = clampModelValue(
+      trend * 0.45 + slope * 0.25 + momentum * 0.15 + breakout * 0.15,
+      -1,
+      1
+    );
+  }
+
+  interface ModelTrade {
     side: "buy" | "sell";
     strong: boolean;
     entryIndex: number;
     entryTime: number;
     entryPrice: number;
+    atrAtEntry: number;
     risk: number;
     stopLoss: number;
     tp1: number;
@@ -649,144 +731,254 @@ export function computeLiveSignalSetup(
     tp1Hit: boolean;
     tp2Hit: boolean;
     tp3Hit: boolean;
-    slHit: boolean;
+    remaining: number;
+    realizedGrossR: number;
   }
 
-  const openTradeAt = (idx: number, side: "buy" | "sell", strong: boolean): ActiveTrade => {
-    const bar = candles[idx];
-    const entryPrice = roundTo(bar.close, decimals);
+  interface PendingEntry {
+    side: "buy" | "sell";
+    signalIndex: number;
+    score: number;
+  }
+
+  const openTradeAt = (
+    entryIdx: number,
+    signal: PendingEntry,
+    entryPriceOverride?: number
+  ): ModelTrade => {
+    const bar = bars[entryIdx];
+    const signalBar = bars[signal.signalIndex];
+    const entryPrice = roundTo(entryPriceOverride ?? bar.open, decimals);
     const atrVal =
-      atrSeries[idx] ??
-      atrSeries[lastIdx] ??
-      Math.max(bar.high - bar.low, entryPrice * 0.0015);
+      atrSeries[signal.signalIndex] ??
+      atrSeries[Math.max(0, entryIdx - 1)] ??
+      Math.max(signalBar.high - signalBar.low, entryPrice * 0.0015);
     const minRisk = Math.max(atrVal * (stopMult * 0.85), entryPrice * 0.0006);
     const maxRisk = Math.max(atrVal * (stopMult * 1.55), minRisk * 1.35);
 
-    const lookbackStart = Math.max(0, idx - 8);
+    const swingStart = Math.max(0, signal.signalIndex - 8);
     let swingLow = Infinity;
     let swingHigh = -Infinity;
-    for (let k = lookbackStart; k <= idx; k++) {
-      if (candles[k].low < swingLow) swingLow = candles[k].low;
-      if (candles[k].high > swingHigh) swingHigh = candles[k].high;
+    for (let k = swingStart; k <= signal.signalIndex; k++) {
+      swingLow = Math.min(swingLow, bars[k].low);
+      swingHigh = Math.max(swingHigh, bars[k].high);
     }
 
     const rawRisk =
-      side === "buy"
+      signal.side === "buy"
         ? entryPrice - swingLow + atrVal * 0.2
         : swingHigh - entryPrice + atrVal * 0.2;
-    const risk = Math.max(minRisk, Math.min(maxRisk, rawRisk));
-    const dir = side === "buy" ? 1 : -1;
+    const cappedRisk = Math.min(
+      Math.min(maxRisk, entryPrice * 0.5),
+      Math.max(minRisk, rawRisk)
+    );
+    const dir = signal.side === "buy" ? 1 : -1;
+    // Keep at least two price ticks between entry and stop even for very
+    // low-priced instruments, otherwise rounding can create a zero-risk trade.
+    const stopDistance = Math.max(cappedRisk, 2 * Math.pow(10, -decimals));
+    const stopLoss = roundTo(entryPrice - dir * stopDistance, decimals);
+    const risk = Math.abs(entryPrice - stopLoss);
 
     return {
-      side,
-      strong,
-      entryIndex: idx,
+      side: signal.side,
+      strong: Math.abs(signal.score) >= 0.7,
+      entryIndex: entryIdx,
       entryTime: bar.time,
       entryPrice,
+      atrAtEntry: atrVal,
       risk,
-      stopLoss: roundTo(entryPrice - dir * risk, decimals),
+      stopLoss,
       tp1: roundTo(entryPrice + dir * risk * tp1RR, decimals),
       tp2: roundTo(entryPrice + dir * risk * tp2RR, decimals),
       tp3: roundTo(entryPrice + dir * risk * tp3RR, decimals),
       tp1Hit: false,
       tp2Hit: false,
       tp3Hit: false,
-      slHit: false,
+      remaining: 1,
+      realizedGrossR: 0,
     };
   };
 
   const closedTrades: ClosedBacktestTrade[] = [];
-  let active: ActiveTrade | null = null;
-  let lastExitIdx = -10;
 
-  const startBar = Math.min(22, Math.max(2, lastIdx - 1));
-  for (let i = startBar; i <= lastIdx; i++) {
-    const c = candles[i];
+  const finishTrade = (
+    trade: ModelTrade,
+    exitIdx: number,
+    exitPrice: number,
+    exitReason: ClosedBacktestTrade["exitReason"]
+  ): ClosedBacktestTrade => {
+    const grossR = roundTo(trade.realizedGrossR, 4);
+    const netR = roundTo(grossR - costR, 4);
+    return {
+      entryIndex: sourceIndices[trade.entryIndex],
+      exitIndex: sourceIndices[exitIdx],
+      side: trade.side,
+      entryPrice: trade.entryPrice,
+      exitPrice: roundTo(exitPrice, decimals),
+      exitReason,
+      outcome: netR > 0 ? "win" : "loss",
+      rMultiple: netR,
+      grossR,
+      barsHeld: exitIdx - trade.entryIndex,
+    };
+  };
 
-    // 1. Evaluate currently open trade for TP1/TP2/Full TP3 or SL exit
-    if (active && i > active.entryIndex) {
-      if (active.side === "buy") {
-        if (c.high >= active.tp1) active.tp1Hit = true;
-        if (c.high >= active.tp2) active.tp2Hit = true;
-        if (c.high >= active.tp3) active.tp3Hit = true;
-        if (c.low <= active.stopLoss) active.slHit = true;
+  /**
+   * Walk one candle against an open trade. Returns a closed trade when the
+   * remaining position is fully exited, otherwise null.
+   */
+  const processCandle = (trade: ModelTrade, idx: number): ClosedBacktestTrade | null => {
+    const c = bars[idx];
+    const isBuy = trade.side === "buy";
+    const dir = isBuy ? 1 : -1;
+    let exitReason: ClosedBacktestTrade["exitReason"] | null = null;
+    let lastExitFill = c.open;
+
+    const bookTarget = (label: "tp1" | "tp2" | "tp3", fill: number) => {
+      const weight = label === "tp3" ? trade.remaining : Math.min(MODEL_SCALE_OUT_WEIGHT, trade.remaining);
+      if (weight <= 0) return;
+      const r = ((fill - trade.entryPrice) * dir) / trade.risk;
+      trade.realizedGrossR += weight * r;
+      trade.remaining = label === "tp3" ? 0 : Math.max(0, trade.remaining - weight);
+      lastExitFill = fill;
+      if (label === "tp1") {
+        trade.tp1Hit = true;
+        // Bank one third and protect the runner at breakeven.
+        trade.stopLoss = isBuy
+          ? Math.max(trade.stopLoss, trade.entryPrice)
+          : Math.min(trade.stopLoss, trade.entryPrice);
+      } else if (label === "tp2") {
+        trade.tp2Hit = true;
+        // Bank the second third and trail the runner to TP1.
+        trade.stopLoss = isBuy
+          ? Math.max(trade.stopLoss, trade.tp1)
+          : Math.min(trade.stopLoss, trade.tp1);
       } else {
-        if (c.low <= active.tp1) active.tp1Hit = true;
-        if (c.low <= active.tp2) active.tp2Hit = true;
-        if (c.low <= active.tp3) active.tp3Hit = true;
-        if (c.high >= active.stopLoss) active.slHit = true;
+        trade.tp3Hit = true;
+        exitReason = "TP3";
       }
+    };
 
-      if (autoReenter && (active.tp3Hit || active.slHit)) {
-        if (active.tp3Hit) {
-          closedTrades.push({
-            entryIndex: active.entryIndex,
-            exitIndex: i,
-            side: active.side,
-            entryPrice: active.entryPrice,
-            exitPrice: active.tp3,
-            exitReason: "TP3",
-            outcome: "win",
-            rMultiple: roundTo(tp3RR, 2),
-          });
-        } else {
-          // SL hit: if TP2 or TP1 already hit earlier, lock partial win; otherwise full -1R loss
-          const partialReason = active.tp2Hit
-            ? "TP2->SL"
-            : active.tp1Hit
-              ? "TP1->SL"
-              : "SL";
-          const rMult = active.tp2Hit
-            ? roundTo(tp1RR, 2)
-            : active.tp1Hit
-              ? roundTo(tp1RR * 0.5, 2)
-              : -1;
-          closedTrades.push({
-            entryIndex: active.entryIndex,
-            exitIndex: i,
-            side: active.side,
-            entryPrice: active.entryPrice,
-            exitPrice: active.stopLoss,
-            exitReason: partialReason,
-            outcome: rMult > 0 ? "win" : "loss",
-            rMultiple: rMult,
-          });
-        }
-        active = null;
-        lastExitIdx = i;
+    const closeRemainingAt = (
+      fill: number,
+      reason: ClosedBacktestTrade["exitReason"]
+    ) => {
+      if (trade.remaining <= 0) return;
+      const r = ((fill - trade.entryPrice) * dir) / trade.risk;
+      trade.realizedGrossR += trade.remaining * r;
+      trade.remaining = 0;
+      lastExitFill = fill;
+      exitReason = reason;
+    };
+
+    // 1) Fills available at the OPEN (gap through targets). The open is known
+    //    before the high/low of this candle, so targets gapped at the open are
+    //    filled before any intrabar stop check.
+    const targets: { label: "tp1" | "tp2" | "tp3"; level: number; hit: boolean }[] = [
+      { label: "tp1", level: trade.tp1, hit: trade.tp1Hit },
+      { label: "tp2", level: trade.tp2, hit: trade.tp2Hit },
+      { label: "tp3", level: trade.tp3, hit: trade.tp3Hit },
+    ];
+    for (const target of targets) {
+      if (trade.remaining <= 0) break;
+      if (target.hit) continue;
+      const gapFill = isBuy ? c.open >= target.level : c.open <= target.level;
+      if (gapFill) bookTarget(target.label, c.open);
+    }
+
+    // 2) Stop check before ordinary intrabar targets. A gap through the stop
+    //    fills at the open (worse price), otherwise at the stop level.
+    if (trade.remaining > 0) {
+      const stopTouched = isBuy ? c.low <= trade.stopLoss : c.high >= trade.stopLoss;
+      if (stopTouched) {
+        const stopFill = isBuy
+          ? Math.min(c.open, trade.stopLoss)
+          : Math.max(c.open, trade.stopLoss);
+        const reason: ClosedBacktestTrade["exitReason"] = trade.tp2Hit
+          ? "TP2->SL"
+          : trade.tp1Hit
+            ? "TP1->SL"
+            : "SL";
+        closeRemainingAt(stopFill, reason);
       }
     }
 
-    // 2. If no open trade, look for a fresh Entry signal (or confirmed trend re-entry after SL/TP3 close)
-    if (!active) {
-      const sig = signalAt.get(i);
-      if (sig) {
-        active = openTradeAt(i, sig.type, sig.strong);
-      } else if (i - lastExitIdx >= 2) {
-        const f = emaFast[i];
-        const s = emaSlow[i];
-        const r = rsiSeries[i] ?? 50;
-        if (f != null && s != null) {
-          const bullConfirm = f > s && c.close > c.open && r >= 50;
-          const bearConfirm = f < s && c.close < c.open && r <= 50;
-          if (bullConfirm) {
-            active = openTradeAt(i, "buy", r > 55);
-          } else if (bearConfirm) {
-            active = openTradeAt(i, "sell", r < 45);
+    // 3) Targets traded through after the open. After each partial, check
+    //    conservatively whether the same candle also reached the newly raised
+    //    stop for the remaining position.
+    if (trade.remaining > 0) {
+      for (const target of targets) {
+        if (trade.remaining <= 0) break;
+        if (target.hit || (target.label === "tp1" && trade.tp1Hit) ||
+            (target.label === "tp2" && trade.tp2Hit) || (target.label === "tp3" && trade.tp3Hit)) {
+          continue;
+        }
+        const reached = isBuy ? c.high >= target.level : c.low <= target.level;
+        if (!reached) break;
+        bookTarget(target.label, target.level);
+        if (trade.remaining > 0 && target.label !== "tp3") {
+          const runnerStopped = isBuy ? c.low <= trade.stopLoss : c.high >= trade.stopLoss;
+          if (runnerStopped) {
+            closeRemainingAt(
+              trade.stopLoss,
+              target.label === "tp2" ? "TP2->SL" : "TP1->SL"
+            );
           }
         }
       }
     }
+
+    if (trade.remaining > 1e-9) return null;
+    const finalReason: ClosedBacktestTrade["exitReason"] =
+      exitReason ?? (trade.tp3Hit ? "TP3" : trade.tp2Hit ? "TP2->SL" : trade.tp1Hit ? "TP1->SL" : "SL");
+    return finishTrade(trade, idx, lastExitFill, finalReason);
+  };
+
+  const signalAt = (idx: number): PendingEntry | null => {
+    const s = scores[idx];
+    if (s == null) return null;
+    const prev = scores[idx - 1] ?? 0;
+    if (s >= threshold) {
+      const freshCross = prev < threshold;
+      return autoReenter || freshCross
+        ? { side: "buy", signalIndex: idx, score: s }
+        : null;
+    }
+    if (s <= -threshold) {
+      const freshCross = prev > -threshold;
+      return autoReenter || freshCross
+        ? { side: "sell", signalIndex: idx, score: s }
+        : null;
+    }
+    return null;
+  };
+
+  let active: ModelTrade | null = null;
+  let pending: PendingEntry | null = null;
+
+  for (let i = MODEL_MIN_HISTORY; i < n; i++) {
+    // Execute yesterday's closed-candle signal at TODAY's open.
+    if (!active && pending && i > pending.signalIndex) {
+      active = openTradeAt(i, pending);
+      pending = null;
+    }
+
+    // Mark the open position against this candle's OHLC.
+    if (active) {
+      const closed = processCandle(active, i);
+      if (closed) {
+        closedTrades.push(closed);
+        active = null;
+      }
+    }
+
+    // If flat at this candle's close, evaluate a NEW signal for next open.
+    // If still in a position, ignore signals until the trade actually closes.
+    if (!active) pending = signalAt(i);
   }
 
-  // Ensure an active fresh entry exists on the live edge if the last bar just closed an old trade
-  if (!active) {
-    const f = emaFast[lastIdx] ?? lastCandle.close;
-    const s = emaSlow[lastIdx] ?? lastCandle.open;
-    const freshSide: "buy" | "sell" = f >= s ? "buy" : "sell";
-    active = openTradeAt(lastIdx, freshSide, false);
-  }
-
+  const lastIdx = n - 1;
+  const lastCandle = bars[lastIdx];
   const wins = closedTrades.filter((t) => t.outcome === "win").length;
   const losses = closedTrades.length - wins;
   const grossWinR = closedTrades.reduce((acc, t) => acc + (t.rMultiple > 0 ? t.rMultiple : 0), 0);
@@ -800,51 +992,83 @@ export function computeLiveSignalSetup(
         ? roundTo(grossWinR, 2)
         : 0;
 
-  const dir = active.side === "buy" ? 1 : -1;
-  const currentPrice = roundTo(lastCandle.close, decimals);
-  const livePoints = roundTo((currentPrice - active.entryPrice) * dir, decimals);
-  const livePct = active.entryPrice > 0 ? roundTo((livePoints / active.entryPrice) * 100, 2) : 0;
-  const liveRR = active.risk > 0 ? roundTo(livePoints / active.risk, 2) : 0;
+  let equityR = 0;
+  let peakR = 0;
+  let maxDrawdownR = 0;
+  for (const trade of closedTrades) {
+    equityR += trade.rMultiple;
+    if (equityR > peakR) peakR = equityR;
+    maxDrawdownR = Math.max(maxDrawdownR, peakR - equityR);
+  }
 
-  let status: LiveSignalSetup["status"] = "ACTIVE";
-  if (active.tp3Hit) status = "TP3 HIT";
-  else if (active.tp2Hit) status = "TP2 HIT";
-  else if (active.tp1Hit) status = "TP1 HIT";
-  else if (active.slHit) status = "SL HIT";
+  const viewingFlat = active == null;
+  const lastScore = scores[lastIdx] ?? 0;
+  const biasFallback =
+    lastScore !== 0
+      ? lastScore
+      : (emaFast[lastIdx] ?? lastCandle.close) - (emaSlow[lastIdx] ?? lastCandle.close);
+  const viewTrade =
+    active ??
+    openTradeAt(
+      lastIdx,
+      {
+        side: biasFallback >= 0 ? "buy" : "sell",
+        signalIndex: lastIdx,
+        score: lastScore,
+      },
+      lastCandle.close
+    );
+  const dir = viewTrade.side === "buy" ? 1 : -1;
+  const currentPrice = roundTo(lastCandle.close, decimals);
+  const livePoints = viewingFlat
+    ? 0
+    : roundTo((currentPrice - viewTrade.entryPrice) * dir, decimals);
+  const livePct =
+    !viewingFlat && viewTrade.entryPrice > 0
+      ? roundTo((livePoints / viewTrade.entryPrice) * 100, 2)
+      : 0;
+  const liveRR = !viewingFlat && viewTrade.risk > 0 ? roundTo(livePoints / viewTrade.risk, 2) : 0;
+
+  let status: LiveSignalSetup["status"] = viewingFlat ? "WAITING" : "ACTIVE";
+  if (!viewingFlat && viewTrade.tp3Hit) status = "TP3 HIT";
+  else if (!viewingFlat && viewTrade.tp2Hit) status = "TP2 HIT";
+  else if (!viewingFlat && viewTrade.tp1Hit) status = "TP1 HIT";
 
   let nextTpLabel: LiveSignalSetup["nextTpLabel"] = "TP1";
-  let nextTpPrice = active.tp1;
-  if (active.tp3Hit) {
+  let nextTpPrice = viewTrade.tp1;
+  if (!viewingFlat && viewTrade.tp3Hit) {
     nextTpLabel = "ALL TP HIT";
-    nextTpPrice = active.tp3;
-  } else if (active.tp2Hit) {
+    nextTpPrice = viewTrade.tp3;
+  } else if (!viewingFlat && viewTrade.tp2Hit) {
     nextTpLabel = "TP3";
-    nextTpPrice = active.tp3;
-  } else if (active.tp1Hit) {
+    nextTpPrice = viewTrade.tp3;
+  } else if (!viewingFlat && viewTrade.tp1Hit) {
     nextTpLabel = "TP2";
-    nextTpPrice = active.tp2;
+    nextTpPrice = viewTrade.tp2;
   }
-  const nextTpDistance = roundTo(Math.max(0, (nextTpPrice - currentPrice) * dir), decimals);
+  const nextTpDistance = viewingFlat
+    ? 0
+    : roundTo(Math.max(0, (nextTpPrice - currentPrice) * dir), decimals);
 
   return {
-    side: active.side,
-    strong: active.strong,
-    entryIndex: active.entryIndex,
-    entryTime: active.entryTime,
-    entryPrice: active.entryPrice,
+    side: viewTrade.side,
+    strong: viewTrade.strong,
+    entryIndex: sourceIndices[viewTrade.entryIndex],
+    entryTime: viewTrade.entryTime,
+    entryPrice: viewTrade.entryPrice,
     currentPrice,
-    stopLoss: active.stopLoss,
-    tp1: active.tp1,
-    tp2: active.tp2,
-    tp3: active.tp3,
-    risk: roundTo(active.risk, decimals),
-    tp1Gain: roundTo(Math.abs(active.tp1 - active.entryPrice), decimals),
-    tp2Gain: roundTo(Math.abs(active.tp2 - active.entryPrice), decimals),
-    tp3Gain: roundTo(Math.abs(active.tp3 - active.entryPrice), decimals),
-    tp1Hit: active.tp1Hit,
-    tp2Hit: active.tp2Hit,
-    tp3Hit: active.tp3Hit,
-    slHit: active.slHit,
+    stopLoss: viewTrade.stopLoss,
+    tp1: viewTrade.tp1,
+    tp2: viewTrade.tp2,
+    tp3: viewTrade.tp3,
+    risk: roundTo(viewTrade.risk, decimals),
+    tp1Gain: roundTo(Math.abs(viewTrade.tp1 - viewTrade.entryPrice), decimals),
+    tp2Gain: roundTo(Math.abs(viewTrade.tp2 - viewTrade.entryPrice), decimals),
+    tp3Gain: roundTo(Math.abs(viewTrade.tp3 - viewTrade.entryPrice), decimals),
+    tp1Hit: !viewingFlat && viewTrade.tp1Hit,
+    tp2Hit: !viewingFlat && viewTrade.tp2Hit,
+    tp3Hit: !viewingFlat && viewTrade.tp3Hit,
+    slHit: false,
     livePoints,
     livePct,
     liveRR,
@@ -859,6 +1083,10 @@ export function computeLiveSignalSetup(
       winRatePct,
       netR,
       profitFactor,
+      expectancyR: closedTrades.length > 0 ? roundTo(netR / closedTrades.length, 2) : 0,
+      maxDrawdownR: roundTo(maxDrawdownR, 2),
+      costModeledR: costR,
+      barsAnalyzed: n,
       lastClosed: closedTrades.length > 0 ? closedTrades[closedTrades.length - 1] : null,
       closedTrades,
     },
@@ -1529,17 +1757,17 @@ export function computeSessionVWAP(candles: Candle[]): (number | null)[] {
   let curDay = -1;
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
-    const day = new Date(c.time * 1000).getUTCDate();
+    const day = Math.floor(c.time / 86_400);
     if (day !== curDay) {
       curDay = day;
       cumPV = 0;
       cumV = 0;
     }
     const tp = (c.high + c.low + c.close) / 3;
-    const v = Math.max(c.volume, 1);
+    const v = Math.max(0, c.volume);
     cumPV += tp * v;
     cumV += v;
-    out[i] = cumPV / cumV;
+    out[i] = cumV > 0 ? cumPV / cumV : null;
   }
   return out;
 }
@@ -1593,6 +1821,7 @@ export interface VRVPBin {
   vol: number;
   buyVol: number;
   isPoc: boolean;
+  orderFlowAvailable: boolean;
 }
 
 export function computeVRVP(candles: Candle[], firstIdx: number, lastIdx: number, bins = 24): VRVPBin[] {
@@ -1608,19 +1837,21 @@ export function computeVRVP(candles: Candle[], firstIdx: number, lastIdx: number
   }
   const span = Math.max(hi - lo, 1e-6);
   const step = span / bins;
+  const orderFlowAvailable = candles.slice(start, end + 1).every((c) => c.orderFlowAvailable);
   const raw = Array.from({ length: bins }, (_, idx) => ({
     price: lo + (idx + 0.5) * step,
     vol: 0,
     buyVol: 0,
+    orderFlowAvailable,
   }));
 
   for (let i = start; i <= end; i++) {
     const c = candles[i];
     const tp = (c.high + c.low + c.close) / 3;
     const bIdx = Math.max(0, Math.min(bins - 1, Math.floor((tp - lo) / step)));
-    const v = Math.max(c.volume, 1);
+    const v = Math.max(0, c.volume);
     raw[bIdx].vol += v;
-    raw[bIdx].buyVol += c.close >= c.open ? v : 0;
+    if (c.orderFlowAvailable) raw[bIdx].buyVol += c.buyVolume;
   }
 
   let maxVol = 0;
@@ -1798,9 +2029,15 @@ export function computePriceActionConcepts(
           const top = Math.max(obC.open, obC.close);
           const bottom = obC.low;
           const mid = (top + bottom) / 2;
-          const vol = Math.max(1, obC.volume + (candles[obIdx + 1]?.volume ?? 0));
-          const range = Math.max(obC.high - obC.low, 1e-6);
-          const buyPct = Math.round(((obC.close - obC.low) / range) * 100);
+          const nextCandle = candles[obIdx + 1];
+          const vol = obC.volume + (nextCandle?.volume ?? 0);
+          const buyVolume =
+            obC.orderFlowAvailable && nextCandle?.orderFlowAvailable
+              ? obC.buyVolume + nextCandle.buyVolume
+              : 0;
+          const buyPct = vol > 0 && obC.orderFlowAvailable && nextCandle?.orderFlowAvailable
+            ? Math.round((buyVolume / vol) * 100)
+            : 0;
           const breaker = candles.slice(i + 1).some((x) => x.close < bottom);
           rawOBs.push({ startIdx: obIdx, top, bottom, mid, dir: "bull", volume: vol, buyPct, breaker });
         }
@@ -1828,9 +2065,15 @@ export function computePriceActionConcepts(
           const top = obC.high;
           const bottom = Math.min(obC.open, obC.close);
           const mid = (top + bottom) / 2;
-          const vol = Math.max(1, obC.volume + (candles[obIdx + 1]?.volume ?? 0));
-          const range = Math.max(obC.high - obC.low, 1e-6);
-          const buyPct = Math.round(((obC.close - obC.low) / range) * 100);
+          const nextCandle = candles[obIdx + 1];
+          const vol = obC.volume + (nextCandle?.volume ?? 0);
+          const buyVolume =
+            obC.orderFlowAvailable && nextCandle?.orderFlowAvailable
+              ? obC.buyVolume + nextCandle.buyVolume
+              : 0;
+          const buyPct = vol > 0 && obC.orderFlowAvailable && nextCandle?.orderFlowAvailable
+            ? Math.round((buyVolume / vol) * 100)
+            : 0;
           const breaker = candles.slice(i + 1).some((x) => x.close > top);
           rawOBs.push({ startIdx: obIdx, top, bottom, mid, dir: "bear", volume: vol, buyPct, breaker });
         }
@@ -1842,10 +2085,10 @@ export function computePriceActionConcepts(
   scanDimension(10, "swing");
 
   const recentOBs = rawOBs.slice(-obLimit);
-  const totalObVol = Math.max(1, recentOBs.reduce((acc, ob) => acc + ob.volume, 0));
+  const totalObVol = recentOBs.reduce((acc, ob) => acc + ob.volume, 0);
   const orderBlocks: PACVolumetricOB[] = recentOBs.map((ob) => ({
     ...ob,
-    sharePct: Math.max(1, Math.round((ob.volume / totalObVol) * 100)),
+    sharePct: totalObVol > 0 ? Math.round((ob.volume / totalObVol) * 100) : 0,
   }));
 
   const rangeStartIdx = Math.max(0, n - 90);
@@ -1924,7 +2167,7 @@ export function computeOscillatorMatrix(
       const c = candles[k];
       const rng = Math.max(c.high - c.low, 1e-6);
       const clv = (2 * c.close - c.high - c.low) / rng; // -1..+1
-      const v = Math.max(c.volume, 1);
+      const v = Math.max(0, c.volume);
       if (clv >= 0) posFlow += clv * v;
       else negFlow += -clv * v;
     }
@@ -2121,25 +2364,41 @@ export function computeMACD(
 export interface CVDResult {
   deltas: number[];
   cvd: number[];
+  available: boolean;
 }
 
-export function computeCVD(candles: Candle[]): CVDResult {
+export function computeCVD(
+  candles: Candle[],
+  anchor: "Session" | "Day" | "Week" | "Month" = "Month"
+): CVDResult {
+  if (!candles.length || !candles.every((c) => c.orderFlowAvailable)) {
+    return { deltas: [], cvd: [], available: false };
+  }
   const n = candles.length;
   const deltas: number[] = new Array(n).fill(0);
   const cvd: number[] = new Array(n).fill(0);
   let running = 0;
+  let previousAnchor = "";
   for (let i = 0; i < n; i++) {
     const c = candles[i];
-    const rng = Math.max(c.high - c.low, 1e-6);
-    const bodyBias = (c.close - c.open) / rng; // -1..+1
-    const clv = (2 * c.close - c.high - c.low) / rng;
-    const ratio = Math.max(-1, Math.min(1, bodyBias * 0.6 + clv * 0.4));
-    const delta = c.volume * ratio;
+    const date = new Date(c.time * 1000);
+    const day = Math.floor(c.time / 86_400);
+    const anchorKey =
+      anchor === "Month"
+        ? `${date.getUTCFullYear()}-${date.getUTCMonth()}`
+        : anchor === "Week"
+          ? String(day - ((date.getUTCDay() + 6) % 7))
+          : String(day);
+    if (anchorKey !== previousAnchor) {
+      running = 0;
+      previousAnchor = anchorKey;
+    }
+    const delta = c.buyVolume - c.sellVolume;
     deltas[i] = delta;
     running += delta;
     cvd[i] = running;
   }
-  return { deltas, cvd };
+  return { deltas, cvd, available: true };
 }
 
 export interface VolumeBubble {
