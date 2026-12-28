@@ -543,7 +543,7 @@ export const LeftToolbar: React.FC<LeftToolbarProps> = ({
     if (def) {
       setLastUsedByGroup((prev) => ({ ...prev, [def.groupId]: tool }));
     }
-    onSelectTool(tool);
+    onSelectTool(activeTool === tool ? "cursor" : tool);
     setOpenGroupId(null);
     setSearchQuery("");
   };

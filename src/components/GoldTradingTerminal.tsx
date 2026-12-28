@@ -78,7 +78,7 @@ const MAX_HISTORY = 60;
 const WORKSPACE_STORAGE_KEY = "thview_trader_workspace_v1";
 
 interface PersistedWorkspace {
-  version: 1;
+  version: 1 | 2;
   theme: ThemeMode;
   tabs: ChartWorkspaceTab[];
   activeTabId: string;
@@ -295,7 +295,7 @@ export const GoldTradingTerminal: React.FC = () => {
   );
 
   const [activeTool, setActiveTool] = useState<DrawingTool>("cursor");
-  const [stayInDrawingMode, setStayInDrawingMode] = useState<boolean>(true);
+  const [stayInDrawingMode, setStayInDrawingMode] = useState<boolean>(false);
   const [magnetMode, setMagnetMode] = useState<boolean>(false);
   const [hideDrawings, setHideDrawings] = useState<boolean>(false);
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
@@ -417,7 +417,7 @@ export const GoldTradingTerminal: React.FC = () => {
         if (typeof saved.showFavoritesBar === "boolean") {
           setShowFavoritesBar(saved.showFavoritesBar);
         }
-        if (typeof saved.stayInDrawingMode === "boolean") {
+        if (typeof saved.stayInDrawingMode === "boolean" && (saved.version ?? 1) >= 2) {
           setStayInDrawingMode(saved.stayInDrawingMode);
         }
         if (typeof saved.magnetMode === "boolean") {
@@ -549,7 +549,7 @@ export const GoldTradingTerminal: React.FC = () => {
     if (!storageHydrated) return;
     try {
       const payload: PersistedWorkspace = {
-        version: 1,
+        version: 2,
         theme,
         tabs,
         activeTabId,

@@ -3038,6 +3038,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     onActivate();
     if (axisQuickMenu) setAxisQuickMenu(null);
+    if (e.button !== 0) return;
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     const x = e.clientX - rect.left;
@@ -3083,7 +3084,51 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       return;
     }
 
-    // Drawing mode
+    // 3. Direct grab & move on existing drawings or handles (works WITHOUT clicking back to Crosshair!)
+    if (!hideDrawings && !draftStart) {
+      const hitHelpers = { ...geometry, candles };
+
+      // 3a. Check handles on currently selected drawing first
+      if (selectedDrawing) {
+        const handleIdx = hitTestDrawingHandle(selectedDrawing, x, y, hitHelpers);
+        if (handleIdx !== -1) {
+          const pt = getPointFromEvent(e);
+          drawingDragRef.current = {
+            id: selectedDrawing.id,
+            mode: "handle",
+            handleIdx,
+            startPoint: pt,
+            origPoints: selectedDrawing.points.map((p) => ({ ...p })),
+            lastPoints: selectedDrawing.points.map((p) => ({ ...p })),
+            moved: false,
+          };
+          return;
+        }
+      }
+
+      // 3b. Check all visible drawings from top to bottom (click to select & drag immediately)
+      for (let i = cell.drawings.length - 1; i >= 0; i--) {
+        const d = cell.drawings[i];
+        if (hitTestDrawing(d, x, y, hitHelpers)) {
+          onSelectDrawing(d.id);
+          if (!d.locked) {
+            const pt = getPointFromEvent(e);
+            drawingDragRef.current = {
+              id: d.id,
+              mode: "move",
+              handleIdx: -1,
+              startPoint: pt,
+              origPoints: d.points.map((p) => ({ ...p })),
+              lastPoints: d.points.map((p) => ({ ...p })),
+              moved: false,
+            };
+          }
+          return;
+        }
+      }
+    }
+
+    // 4. Drawing mode (clicking empty chart space places the active tool)
     if (activeTool !== "cursor") {
       const pt = getPointFromEvent(e);
       const def = DRAWING_TOOL_MAP[activeTool];
@@ -3119,53 +3164,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       return;
     }
 
-    // Cursor mode: check drawing handle or body hit-test (topmost first)
-    if (!hideDrawings) {
-      const hitHelpers = { ...geometry, candles };
-
-      // 1. Check handles on currently selected drawing first
-      if (selectedDrawing) {
-        const handleIdx = hitTestDrawingHandle(selectedDrawing, x, y, hitHelpers);
-        if (handleIdx !== -1) {
-          const pt = getPointFromEvent(e);
-          drawingDragRef.current = {
-            id: selectedDrawing.id,
-            mode: "handle",
-            handleIdx,
-            startPoint: pt,
-            origPoints: selectedDrawing.points.map((p) => ({ ...p })),
-            lastPoints: selectedDrawing.points.map((p) => ({ ...p })),
-            moved: false,
-          };
-          return;
-        }
-      }
-
-      // 2. Check all visible drawings from top to bottom
-      for (let i = cell.drawings.length - 1; i >= 0; i--) {
-        const d = cell.drawings[i];
-        if (hitTestDrawing(d, x, y, hitHelpers)) {
-          onSelectDrawing(d.id);
-          if (!d.locked) {
-            const pt = getPointFromEvent(e);
-            drawingDragRef.current = {
-              id: d.id,
-              mode: "move",
-              handleIdx: -1,
-              startPoint: pt,
-              origPoints: d.points.map((p) => ({ ...p })),
-              lastPoints: d.points.map((p) => ({ ...p })),
-              moved: false,
-            };
-          }
-          return;
-        }
-      }
-
-      // Clicked empty canvas: deselect
-      if (selectedDrawingId) {
-        onSelectDrawing(null);
-      }
+    // Clicked empty canvas in pointer/move mode: deselect & pan chart smoothly
+    if (selectedDrawingId) {
+      onSelectDrawing(null);
     }
 
     setActiveDragMode("pan");
@@ -3256,14 +3257,19 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       return;
     }
 
-    // Hover cursor feedback over drawings
-    if (activeTool === "cursor" && !hideDrawings && x <= geometry.plotW && y <= geometry.mainH) {
+    // Hover cursor feedback over drawings (works even when a drawing tool is active so you can grab & move directly)
+    if (!draftStart && !hideDrawings && x <= geometry.plotW && y <= geometry.mainH) {
       const hitHelpers = { ...geometry, candles };
       let found: string | null = null;
-      for (let i = cell.drawings.length - 1; i >= 0; i--) {
-        if (hitTestDrawing(cell.drawings[i], x, y, hitHelpers)) {
-          found = cell.drawings[i].id;
-          break;
+      if (selectedDrawing && hitTestDrawingHandle(selectedDrawing, x, y, hitHelpers) !== -1) {
+        found = selectedDrawing.id;
+      }
+      if (!found) {
+        for (let i = cell.drawings.length - 1; i >= 0; i--) {
+          if (hitTestDrawing(cell.drawings[i], x, y, hitHelpers)) {
+            found = cell.drawings[i].id;
+            break;
+          }
         }
       }
       setHoveredDrawingId(found);
@@ -3521,7 +3527,86 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         return;
       }
 
-      // 4. Active Drawing Tool on Main Chart Plot (ALL 46 tools: freehand, 1-tap, and 2-point drag OR 2-tap)
+      // 4. Direct touch grab/resize on existing drawings or handles (works WITHOUT switching back to Crosshair!)
+      if (!draftStart && !hideDrawings && x <= geometry.plotW && y <= geometry.mainH) {
+        const hitHelpers = { ...geometry, candles };
+
+        // 4a. Grab handle of currently selected drawing (forgiving touch radius)
+        if (selectedDrawing) {
+          const handleIdx = hitTestDrawingHandle(selectedDrawing, x, y, hitHelpers, 14);
+          if (handleIdx !== -1) {
+            const pt = getPointFromClient(t.clientX, t.clientY);
+            drawingDragRef.current = {
+              id: selectedDrawing.id,
+              mode: "handle",
+              handleIdx,
+              startPoint: pt,
+              origPoints: selectedDrawing.points.map((p) => ({ ...p })),
+              lastPoints: selectedDrawing.points.map((p) => ({ ...p })),
+              moved: false,
+            };
+            touchStateRef.current = {
+              mode: "drawingDrag",
+              startX: t.clientX,
+              startY: t.clientY,
+              lastX: t.clientX,
+              lastY: t.clientY,
+              lastTime: now,
+              startTime: now,
+              vxBarsPerMs: 0,
+              moved: false,
+              startOffset: rightOffset,
+              startYScale: yScaleFactor,
+              startYPan: yPanPrice,
+              pricePerPx: 1,
+              startPinchDist: 0,
+              startVisibleCount: visibleCount,
+            };
+            return;
+          }
+        }
+
+        // 4b. Touch an existing drawing body (topmost first, forgiving touch radius)
+        for (let i = cell.drawings.length - 1; i >= 0; i--) {
+          const d = cell.drawings[i];
+          if (hitTestDrawing(d, x, y, hitHelpers, 12)) {
+            onSelectDrawing(d.id);
+            setPinnedAxisCrosshair(null);
+            if (!d.locked) {
+              const pt = getPointFromClient(t.clientX, t.clientY);
+              drawingDragRef.current = {
+                id: d.id,
+                mode: "move",
+                handleIdx: -1,
+                startPoint: pt,
+                origPoints: d.points.map((p) => ({ ...p })),
+                lastPoints: d.points.map((p) => ({ ...p })),
+                moved: false,
+              };
+            }
+            touchStateRef.current = {
+              mode: "drawingDrag",
+              startX: t.clientX,
+              startY: t.clientY,
+              lastX: t.clientX,
+              lastY: t.clientY,
+              lastTime: now,
+              startTime: now,
+              vxBarsPerMs: 0,
+              moved: false,
+              startOffset: rightOffset,
+              startYScale: yScaleFactor,
+              startYPan: yPanPrice,
+              pricePerPx: 1,
+              startPinchDist: 0,
+              startVisibleCount: visibleCount,
+            };
+            return;
+          }
+        }
+      }
+
+      // 5. Active Drawing Tool on Main Chart Plot (ALL 46 tools: freehand, 1-tap, and 2-point drag OR 2-tap)
       if (activeTool !== "cursor" && x <= geometry.plotW && y <= geometry.mainH) {
         const pt = getPointFromClient(t.clientX, t.clientY);
         const def = DRAWING_TOOL_MAP[activeTool];
@@ -3627,88 +3712,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         }
       }
 
-      // 5. Cursor Mode: Touch-friendly handle resize or body move on existing drawings (forgiving touch radius)
-      if (activeTool === "cursor" && !hideDrawings && x <= geometry.plotW && y <= geometry.mainH) {
-        const hitHelpers = { ...geometry, candles };
-
-        // 5a. Grab handle of currently selected drawing (23px touch radius)
-        if (selectedDrawing) {
-          const handleIdx = hitTestDrawingHandle(selectedDrawing, x, y, hitHelpers, 14);
-          if (handleIdx !== -1) {
-            const pt = getPointFromClient(t.clientX, t.clientY);
-            drawingDragRef.current = {
-              id: selectedDrawing.id,
-              mode: "handle",
-              handleIdx,
-              startPoint: pt,
-              origPoints: selectedDrawing.points.map((p) => ({ ...p })),
-              lastPoints: selectedDrawing.points.map((p) => ({ ...p })),
-              moved: false,
-            };
-            touchStateRef.current = {
-              mode: "drawingDrag",
-              startX: t.clientX,
-              startY: t.clientY,
-              lastX: t.clientX,
-              lastY: t.clientY,
-              lastTime: now,
-              startTime: now,
-              vxBarsPerMs: 0,
-              moved: false,
-              startOffset: rightOffset,
-              startYScale: yScaleFactor,
-              startYPan: yPanPrice,
-              pricePerPx: 1,
-              startPinchDist: 0,
-              startVisibleCount: visibleCount,
-            };
-            return;
-          }
-        }
-
-        // 5b. Touch an existing drawing body (topmost first, +12px forgiving touch radius)
-        for (let i = cell.drawings.length - 1; i >= 0; i--) {
-          const d = cell.drawings[i];
-          if (hitTestDrawing(d, x, y, hitHelpers, 12)) {
-            onSelectDrawing(d.id);
-            setPinnedAxisCrosshair(null);
-            if (!d.locked) {
-              const pt = getPointFromClient(t.clientX, t.clientY);
-              drawingDragRef.current = {
-                id: d.id,
-                mode: "move",
-                handleIdx: -1,
-                startPoint: pt,
-                origPoints: d.points.map((p) => ({ ...p })),
-                lastPoints: d.points.map((p) => ({ ...p })),
-                moved: false,
-              };
-            }
-            touchStateRef.current = {
-              mode: "drawingDrag",
-              startX: t.clientX,
-              startY: t.clientY,
-              lastX: t.clientX,
-              lastY: t.clientY,
-              lastTime: now,
-              startTime: now,
-              vxBarsPerMs: 0,
-              moved: false,
-              startOffset: rightOffset,
-              startYScale: yScaleFactor,
-              startYPan: yPanPrice,
-              pricePerPx: 1,
-              startPinchDist: 0,
-              startVisibleCount: visibleCount,
-            };
-            return;
-          }
-        }
-
-        // Tapping empty chart when a drawing is selected -> deselect cleanly
-        if (selectedDrawingId) {
-          onSelectDrawing(null);
-        }
+      // 6. Tapped empty chart when a drawing is selected -> deselect cleanly & pan
+      if (activeTool === "cursor" && !hideDrawings && selectedDrawingId && x <= geometry.plotW && y <= geometry.mainH) {
+        onSelectDrawing(null);
       }
 
       // 6. Main Chart Plot -> 1-finger pan (with momentum) or tap-to-inspect crosshair + [+] button
@@ -5473,6 +5479,14 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             setActiveDragMode(null);
           }
         }}
+        onContextMenu={(e) => {
+          if (activeTool !== "cursor" || draftStart) {
+            e.preventDefault();
+            setDraftStart(null);
+            setFreehandPoints([]);
+            onExitDrawingTool?.();
+          }
+        }}
         onDoubleClick={handleCanvasDoubleClick}
         onWheel={handleWheel}
         className={`block w-full h-full touch-none ${
@@ -5482,13 +5496,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
               ? "cursor-ns-resize"
               : activeDragMode === "timeAxis" || hoverZone === "timeAxis"
                 ? "cursor-ew-resize"
-                : activeTool !== "cursor"
-                  ? "cursor-crosshair"
-                  : drawingDragRef.current || activeDragMode === "pan"
-                    ? "cursor-grabbing"
-                    : hoveredDrawingId
-                      ? "cursor-pointer"
-                      : "cursor-crosshair"
+                : drawingDragRef.current || activeDragMode === "pan"
+                  ? "cursor-grabbing"
+                  : hoveredDrawingId
+                    ? "cursor-pointer"
+                    : "cursor-crosshair"
         }`}
       />
     </div>
