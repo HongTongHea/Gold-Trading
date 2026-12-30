@@ -78,7 +78,7 @@ const MAX_HISTORY = 60;
 const WORKSPACE_STORAGE_KEY = "thview_trader_workspace_v1";
 
 interface PersistedWorkspace {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   theme: ThemeMode;
   tabs: ChartWorkspaceTab[];
   activeTabId: string;
@@ -126,7 +126,7 @@ function createWorkspaceCells(
         smartSignals: true,
         tradeLevels: true,
         orderBlocks: true,
-        volume: true,
+        volume: false,
         rsi: false,
       },
       drawings: [],
@@ -142,7 +142,7 @@ function createWorkspaceCells(
         smartSignals: true,
         tradeLevels: true,
         orderBlocks: false,
-        volume: true,
+        volume: false,
         rsi: false,
       },
       drawings: [],
@@ -158,7 +158,7 @@ function createWorkspaceCells(
         smartSignals: false,
         tradeLevels: false,
         orderBlocks: false,
-        volume: true,
+        volume: false,
         rsi: false,
       },
       drawings: [],
@@ -389,9 +389,19 @@ export const GoldTradingTerminal: React.FC = () => {
           setTheme(saved.theme);
         }
         if (Array.isArray(saved.tabs) && saved.tabs.length > 0) {
-          const validTabs = saved.tabs.filter(
+          const rawValidTabs = saved.tabs.filter(
             (t) => t && typeof t.id === "string" && Array.isArray(t.cells) && t.cells.length > 0
           );
+          const validTabs =
+            (saved.version ?? 1) < 3
+              ? rawValidTabs.map((t) => ({
+                  ...t,
+                  cells: t.cells.map((c) => ({
+                    ...c,
+                    indicators: { ...c.indicators, volume: false },
+                  })),
+                }))
+              : rawValidTabs;
           if (validTabs.length > 0) {
             setTabs(validTabs);
             if (
@@ -549,7 +559,7 @@ export const GoldTradingTerminal: React.FC = () => {
     if (!storageHydrated) return;
     try {
       const payload: PersistedWorkspace = {
-        version: 2,
+        version: 3,
         theme,
         tabs,
         activeTabId,
