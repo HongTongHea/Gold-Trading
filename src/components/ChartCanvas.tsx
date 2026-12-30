@@ -17,6 +17,8 @@ import {
   ThemeMode,
 } from "@/types/trading";
 import {
+  computeADX,
+  computeATR,
   computeAutoFVGs,
   computeBollinger,
   computeChochSweeps,
@@ -24,12 +26,15 @@ import {
   computeDonchian,
   computeEMA,
   computeHeikinAshi,
+  computeIchimoku,
+  computeKeltnerChannels,
   computeLiveSignalSetup,
   computeMACD,
   computeMSFibQuarters,
   computeNYOpens,
   computeOrderBlocks,
   computeOscillatorMatrix,
+  computeParabolicSAR,
   computePivotPoints,
   computePriceActionConcepts,
   computeRSI,
@@ -37,6 +42,7 @@ import {
   computeSMA,
   computeSmartSignals,
   computeSmartTrail,
+  computeStochastic,
   computeSuperTrend,
   computeTrendDashboard,
   computeVolumeBubbles,
@@ -516,8 +522,21 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   );
   const effectiveSensitivity = indicatorSettings.smartSignals.sensitivity ?? signalSensitivity;
   const smartSignals = useMemo(
-    () => (cell.indicators.smartSignals ? computeSmartSignals(candles) : []),
-    [candles, cell.indicators.smartSignals]
+    () =>
+      cell.indicators.smartSignals
+        ? computeSmartSignals(candles, {
+            sensitivity: effectiveSensitivity,
+            signalMode: indicatorSettings.smartSignals.signalMode,
+            presetFilter: indicatorSettings.smartSignals.presetFilter,
+          })
+        : [],
+    [
+      candles,
+      cell.indicators.smartSignals,
+      effectiveSensitivity,
+      indicatorSettings.smartSignals.signalMode,
+      indicatorSettings.smartSignals.presetFilter,
+    ]
   );
   const smartTrail = useMemo(
     () =>
@@ -684,6 +703,61 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         : [],
     [candles, cell.indicators.volumeBubbles, indicatorSettings.volumeBubbles.thresholdMult]
   );
+  const keltner = useMemo(
+    () =>
+      cell.indicators.keltner
+        ? computeKeltnerChannels(
+            candles,
+            indicatorSettings.keltner.emaLength,
+            indicatorSettings.keltner.atrLength,
+            indicatorSettings.keltner.mult
+          )
+        : null,
+    [candles, cell.indicators.keltner, indicatorSettings.keltner]
+  );
+  const ichimoku = useMemo(
+    () =>
+      cell.indicators.ichimoku
+        ? computeIchimoku(
+            candles,
+            indicatorSettings.ichimoku.conversionLength,
+            indicatorSettings.ichimoku.baseLength,
+            indicatorSettings.ichimoku.spanBLength
+          )
+        : null,
+    [candles, cell.indicators.ichimoku, indicatorSettings.ichimoku]
+  );
+  const parabolicSar = useMemo(
+    () =>
+      cell.indicators.parabolicSar
+        ? computeParabolicSAR(
+            candles,
+            indicatorSettings.parabolicSar.step,
+            indicatorSettings.parabolicSar.maxStep
+          )
+        : [],
+    [candles, cell.indicators.parabolicSar, indicatorSettings.parabolicSar]
+  );
+  const stochastic = useMemo(
+    () =>
+      cell.indicators.stochastic
+        ? computeStochastic(
+            candles,
+            indicatorSettings.stochastic.kLength,
+            indicatorSettings.stochastic.smoothK,
+            indicatorSettings.stochastic.dLength
+          )
+        : null,
+    [candles, cell.indicators.stochastic, indicatorSettings.stochastic]
+  );
+  const atrPaneSeries = useMemo(
+    () => (cell.indicators.atrPane ? computeATR(candles, indicatorSettings.atrPane.length) : []),
+    [candles, cell.indicators.atrPane, indicatorSettings.atrPane.length]
+  );
+  const adxData = useMemo(
+    () => (cell.indicators.adxPane ? computeADX(candles, indicatorSettings.adxPane.length) : null),
+    [candles, cell.indicators.adxPane, indicatorSettings.adxPane.length]
+  );
 
   const evaluatedPineScripts = useMemo(
     () =>
@@ -714,7 +788,15 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const geometry = useMemo(() => {
     const plotW = Math.max(100, size.width - PRICE_AXIS_WIDTH);
     const totalPlotH = Math.max(100, size.height - TIME_AXIS_HEIGHT);
-    const activeLowerPanes: ("oscillatorMatrix" | "rsi" | "macd" | "cvd")[] = [];
+    const activeLowerPanes: (
+      | "oscillatorMatrix"
+      | "rsi"
+      | "macd"
+      | "cvd"
+      | "stochastic"
+      | "atrPane"
+      | "adxPane"
+    )[] = [];
     if (cell.indicators.oscillatorMatrix && !cell.hiddenIndicators?.oscillatorMatrix) {
       activeLowerPanes.push("oscillatorMatrix");
     }
@@ -726,6 +808,15 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
     if (cell.indicators.cvd && !cell.hiddenIndicators?.cvd) {
       activeLowerPanes.push("cvd");
+    }
+    if (cell.indicators.stochastic && !cell.hiddenIndicators?.stochastic) {
+      activeLowerPanes.push("stochastic");
+    }
+    if (cell.indicators.atrPane && !cell.hiddenIndicators?.atrPane) {
+      activeLowerPanes.push("atrPane");
+    }
+    if (cell.indicators.adxPane && !cell.hiddenIndicators?.adxPane) {
+      activeLowerPanes.push("adxPane");
     }
     const perPaneH =
       activeLowerPanes.length > 0
@@ -821,6 +912,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     cell.indicators.oscillatorMatrix,
     cell.indicators.macd,
     cell.indicators.cvd,
+    cell.indicators.stochastic,
+    cell.indicators.atrPane,
+    cell.indicators.adxPane,
     cell.hiddenIndicators,
     bollinger,
     market.basePrice,
@@ -1080,27 +1174,31 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     // 3c. Vela "VRVP" (Visible Range Volume Profile along right edge of plot)
     if (isIndVisible("vrvp") && displayCandles.length > 0) {
       const bins = computeVRVP(displayCandles, firstIdx, lastIdx, indicatorSettings.vrvp.bins);
-      const maxBinVol = Math.max(...bins.map((b) => b.vol), 1);
+      const maxBinVol = Math.max(...bins.map((b) => b.vol), 1e-9);
       const maxProfileW = Math.min(115, plotW * 0.22);
       const binH = Math.max(4, (mainH / Math.max(bins.length, 1)) * 0.72);
       for (const b of bins) {
         const y = priceToY(b.price);
         if (y < 4 || y > mainH - 4) continue;
         const totalW = (b.vol / maxBinVol) * maxProfileW;
-        const buyW = b.orderFlowAvailable ? (b.buyVol / Math.max(b.vol, 1)) * totalW : 0;
-        const sellW = totalW - buyW;
+        const buyRatio = Math.max(0, Math.min(1, b.buyVol / Math.max(b.vol, 1e-9)));
+        const buyW = buyRatio * totalW;
+        const sellW = Math.max(0, totalW - buyW);
         const highlightPoc = b.isPoc && indicatorSettings.vrvp.showPoc;
-        if (b.orderFlowAvailable) {
-          ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.45)" : "rgba(8, 153, 129, 0.24)";
-          ctx.fillRect(plotW - totalW, y - binH / 2, buyW, binH);
-          ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.65)" : "rgba(242, 54, 69, 0.24)";
-          ctx.fillRect(plotW - sellW, y - binH / 2, sellW, binH);
-        } else {
-          ctx.fillStyle = highlightPoc ? "rgba(245, 158, 11, 0.52)" : "rgba(148, 163, 184, 0.30)";
-          ctx.fillRect(plotW - totalW, y - binH / 2, totalW, binH);
-        }
+        ctx.fillStyle = highlightPoc
+          ? "rgba(245, 158, 11, 0.55)"
+          : b.orderFlowAvailable
+            ? "rgba(8, 153, 129, 0.28)"
+            : "rgba(8, 153, 129, 0.22)";
+        ctx.fillRect(plotW - totalW, y - binH / 2, buyW, binH);
+        ctx.fillStyle = highlightPoc
+          ? "rgba(245, 158, 11, 0.72)"
+          : b.orderFlowAvailable
+            ? "rgba(242, 54, 69, 0.28)"
+            : "rgba(242, 54, 69, 0.22)";
+        ctx.fillRect(plotW - sellW, y - binH / 2, sellW, binH);
         if (highlightPoc) {
-          ctx.strokeStyle = "rgba(245, 158, 11, 0.75)";
+          ctx.strokeStyle = "rgba(245, 158, 11, 0.80)";
           ctx.lineWidth = 1.2;
           ctx.setLineDash([4, 3]);
           ctx.beginPath();
@@ -1108,6 +1206,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           ctx.lineTo(plotW, y);
           ctx.stroke();
           ctx.setLineDash([]);
+          ctx.fillStyle = "#f59e0b";
+          ctx.font = "600 9.5px JetBrains Mono, monospace";
+          ctx.textAlign = "right";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(`POC ${formatChartPrice(b.price, market.decimals)}`, plotW - 6, y - 3);
         }
       }
     }
@@ -1542,6 +1645,108 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     }
 
     // 3j. Custom Imported TradingView Pine Script® Overlays (plots, hlines, and crossover shapes)
+    // 3n. Keltner Channels (EMA ± mult * ATR)
+    if (isIndVisible("keltner") && keltner) {
+      ctx.beginPath();
+      let started = false;
+      for (let i = firstIdx; i <= lastIdx; i++) {
+        const u = keltner.upper[i];
+        if (u == null) continue;
+        const x = indexToX(i);
+        const y = priceToY(u);
+        if (!started) {
+          ctx.moveTo(x, y);
+          started = true;
+        } else ctx.lineTo(x, y);
+      }
+      for (let i = lastIdx; i >= firstIdx; i--) {
+        const l = keltner.lower[i];
+        if (l == null) continue;
+        ctx.lineTo(indexToX(i), priceToY(l));
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(45, 212, 191, 0.06)";
+      ctx.fill();
+
+      const drawKc = (arr: (number | null)[], col: string, dashed = false) => {
+        ctx.beginPath();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.15;
+        if (dashed) ctx.setLineDash([4, 3]);
+        let s = false;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const v = arr[i];
+          if (v == null) continue;
+          const x = indexToX(i);
+          const y = priceToY(v);
+          if (!s) {
+            ctx.moveTo(x, y);
+            s = true;
+          } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      drawKc(keltner.upper, "rgba(45, 212, 191, 0.65)");
+      drawKc(keltner.mid, "rgba(45, 212, 191, 0.45)", true);
+      drawKc(keltner.lower, "rgba(45, 212, 191, 0.65)");
+    }
+
+    // 3o. Ichimoku Cloud (Tenkan-sen, Kijun-sen, Senkou Span A/B Kumo Cloud)
+    if (isIndVisible("ichimoku") && ichimoku) {
+      for (let i = Math.max(firstIdx, 1); i <= lastIdx; i++) {
+        const a0 = ichimoku.spanA[i - 1];
+        const b0 = ichimoku.spanB[i - 1];
+        const a1 = ichimoku.spanA[i];
+        const b1 = ichimoku.spanB[i];
+        if (a0 == null || b0 == null || a1 == null || b1 == null) continue;
+        ctx.beginPath();
+        ctx.moveTo(indexToX(i - 1), priceToY(a0));
+        ctx.lineTo(indexToX(i), priceToY(a1));
+        ctx.lineTo(indexToX(i), priceToY(b1));
+        ctx.lineTo(indexToX(i - 1), priceToY(b0));
+        ctx.closePath();
+        ctx.fillStyle = a1 >= b1 ? "rgba(16, 185, 129, 0.14)" : "rgba(244, 63, 94, 0.14)";
+        ctx.fill();
+      }
+      const drawIchi = (arr: (number | null)[], col: string, w = 1.2) => {
+        ctx.beginPath();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = w;
+        let s = false;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const v = arr[i];
+          if (v == null) continue;
+          const x = indexToX(i);
+          const y = priceToY(v);
+          if (!s) {
+            ctx.moveTo(x, y);
+            s = true;
+          } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+      drawIchi(ichimoku.tenkan, "#38bdf8", 1.25);
+      drawIchi(ichimoku.kijun, "#f97316", 1.35);
+      drawIchi(ichimoku.spanA, "rgba(16, 185, 129, 0.55)", 1);
+      drawIchi(ichimoku.spanB, "rgba(244, 63, 94, 0.55)", 1);
+    }
+
+    // 3p. Parabolic SAR (Wilder trailing dots)
+    if (isIndVisible("parabolicSar") && parabolicSar.length) {
+      for (let i = firstIdx; i <= lastIdx; i++) {
+        const pt = parabolicSar[i];
+        if (!pt) continue;
+        const x = indexToX(i);
+        const y = priceToY(pt.value);
+        if (y < 4 || y > mainH - 4) continue;
+        ctx.fillStyle = pt.dir === "bull" ? "#22d3ee" : "#fb7185";
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(1.8, Math.min(3, barWidth * 0.22)), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     for (const { result } of evaluatedPineScripts) {
       for (const hl of result.hlines) {
         const y = Math.round(priceToY(hl.price)) + 0.5;
@@ -2667,10 +2872,179 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillText(
-          `CVD (${indicatorSettings.cvd.anchor})  ${lastCvd >= 0 ? "+" : ""}${lastCvd.toFixed(0)} · Δ ${lastDelta >= 0 ? "+" : ""}${lastDelta.toFixed(0)}`,
+          `CVD (${indicatorSettings.cvd.anchor} · ${cvdData.mode === "exchange" ? "Live" : "OHLC"})  ${lastCvd >= 0 ? "+" : ""}${lastCvd.toFixed(0)} · Δ ${lastDelta >= 0 ? "+" : ""}${lastDelta.toFixed(0)}`,
           10,
           paneTop + 4
         );
+      }
+
+      // 11e. Stochastic Oscillator (%K, %D, 0..100)
+      if (paneKind === "stochastic" && stochastic) {
+        const sToY = (v: number) => paneTop + 14 + ((100 - v) / 100) * (paneH - 22);
+        const y80 = sToY(80);
+        const y20 = sToY(20);
+        ctx.fillStyle = "rgba(56, 189, 248, 0.06)";
+        ctx.fillRect(0, y80, plotW, y20 - y80);
+
+        ctx.strokeStyle = "rgba(161, 161, 170, 0.25)";
+        ctx.setLineDash([3, 3]);
+        for (const lv of [80, 50, 20]) {
+          const y = sToY(lv);
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(plotW, y);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, paneTop, plotW, paneH);
+        ctx.clip();
+        const drawSt = (arr: (number | null)[], col: string) => {
+          ctx.beginPath();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.45;
+          let started = false;
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const v = arr[i];
+            if (v == null) continue;
+            const x = indexToX(i);
+            const y = sToY(v);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        };
+        drawSt(stochastic.k, "#38bdf8");
+        drawSt(stochastic.d, "#f59e0b");
+        ctx.restore();
+
+        const lastK = stochastic.k[stochastic.k.length - 1] ?? 50;
+        const lastD = stochastic.d[stochastic.d.length - 1] ?? 50;
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(
+          `Stoch (${indicatorSettings.stochastic.kLength}, ${indicatorSettings.stochastic.smoothK}, ${indicatorSettings.stochastic.dLength})  %K ${lastK.toFixed(1)} · %D ${lastD.toFixed(1)}`,
+          10,
+          paneTop + 4
+        );
+        ctx.fillStyle = palette.text;
+        ctx.textBaseline = "middle";
+        ctx.fillText("80", plotW + 8, y80);
+        ctx.fillText("20", plotW + 8, y20);
+      }
+
+      // 11f. Average True Range (ATR) Volatility Sub-pane
+      if (paneKind === "atrPane" && atrPaneSeries.length) {
+        let minA = Infinity;
+        let maxA = -Infinity;
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const v = atrPaneSeries[i];
+          if (v == null) continue;
+          if (v < minA) minA = v;
+          if (v > maxA) maxA = v;
+        }
+        if (Number.isFinite(minA) && Number.isFinite(maxA)) {
+          const spanA = Math.max(maxA - minA, 1e-6);
+          const aToY = (v: number) => paneTop + 18 + ((maxA - v) / spanA) * (paneH - 26);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, paneTop, plotW, paneH);
+          ctx.clip();
+          ctx.beginPath();
+          ctx.strokeStyle = "#f59e0b";
+          ctx.lineWidth = 1.55;
+          let started = false;
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const v = atrPaneSeries[i];
+            if (v == null) continue;
+            const x = indexToX(i);
+            const y = aToY(v);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          const lastAtr = atrPaneSeries[atrPaneSeries.length - 1] ?? 0;
+          ctx.fillStyle = "#f59e0b";
+          ctx.font = "600 10px JetBrains Mono, monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+          ctx.fillText(
+            `ATR (${indicatorSettings.atrPane.length})  ${formatChartPrice(lastAtr, market.decimals)}`,
+            10,
+            paneTop + 4
+          );
+          ctx.fillStyle = palette.text;
+          ctx.textBaseline = "middle";
+          ctx.fillText(formatChartPrice(maxA, market.decimals), plotW + 6, paneTop + 20);
+          ctx.fillText(formatChartPrice(minA, market.decimals), plotW + 6, paneTop + paneH - 10);
+        }
+      }
+
+      // 11g. Average Directional Index (ADX, +DI, -DI) Sub-pane
+      if (paneKind === "adxPane" && adxData) {
+        const adxToY = (v: number) => paneTop + 16 + ((100 - Math.min(100, Math.max(0, v))) / 100) * (paneH - 24);
+        const y25 = adxToY(25);
+
+        ctx.strokeStyle = "rgba(161, 161, 170, 0.25)";
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(0, y25);
+        ctx.lineTo(plotW, y25);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, paneTop, plotW, paneH);
+        ctx.clip();
+        const drawAdxLine = (arr: (number | null)[], col: string, w = 1.25) => {
+          ctx.beginPath();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = w;
+          let started = false;
+          for (let i = firstIdx; i <= lastIdx; i++) {
+            const v = arr[i];
+            if (v == null) continue;
+            const x = indexToX(i);
+            const y = adxToY(v);
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        };
+        drawAdxLine(adxData.plusDI, "#10b981", 1.15);
+        drawAdxLine(adxData.minusDI, "#f23645", 1.15);
+        drawAdxLine(adxData.adx, "#e4e4e7", 1.65);
+        ctx.restore();
+
+        const lastAdx = adxData.adx[adxData.adx.length - 1] ?? 0;
+        const lastPdi = adxData.plusDI[adxData.plusDI.length - 1] ?? 0;
+        const lastMdi = adxData.minusDI[adxData.minusDI.length - 1] ?? 0;
+        ctx.fillStyle = "#e4e4e7";
+        ctx.font = "600 10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(
+          `ADX (${indicatorSettings.adxPane.length}) ${lastAdx.toFixed(1)} · +DI ${lastPdi.toFixed(1)} · -DI ${lastMdi.toFixed(1)}`,
+          10,
+          paneTop + 4
+        );
+        ctx.fillStyle = palette.text;
+        ctx.textBaseline = "middle";
+        ctx.fillText("25", plotW + 8, y25);
       }
     });
 
@@ -2911,6 +3285,12 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     macdData,
     cvdData,
     volumeBubbles,
+    keltner,
+    ichimoku,
+    parabolicSar,
+    stochastic,
+    atrPaneSeries,
+    adxData,
     evaluatedPineScripts,
     indicatorSettings,
     candleSettings,
@@ -4161,6 +4541,13 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           if (cell.indicators.autoFvg) mobileIndRows.push({ key: "autoFvg", label: "Auto FVG", dot: "bg-emerald-400" });
           if (cell.indicators.vrvp) mobileIndRows.push({ key: "vrvp", label: "VRVP", dot: "bg-amber-400" });
           if (cell.indicators.pivots) mobileIndRows.push({ key: "pivots", label: "Pivots", dot: "bg-rose-400" });
+          if (cell.indicators.keltner) mobileIndRows.push({ key: "keltner", label: `Keltner (${indicatorSettings.keltner.emaLength})`, dot: "bg-teal-400" });
+          if (cell.indicators.ichimoku) mobileIndRows.push({ key: "ichimoku", label: "Ichimoku Cloud", dot: "bg-emerald-400" });
+          if (cell.indicators.parabolicSar) mobileIndRows.push({ key: "parabolicSar", label: "Parabolic SAR", dot: "bg-cyan-400" });
+          if (cell.indicators.stochastic) mobileIndRows.push({ key: "stochastic", label: `Stoch (${indicatorSettings.stochastic.kLength})`, dot: "bg-sky-400" });
+          if (cell.indicators.atrPane) mobileIndRows.push({ key: "atrPane", label: `ATR (${indicatorSettings.atrPane.length})`, dot: "bg-amber-400" });
+          if (cell.indicators.adxPane) mobileIndRows.push({ key: "adxPane", label: `ADX (${indicatorSettings.adxPane.length})`, dot: "bg-zinc-200" });
+          if (cell.indicators.volume) mobileIndRows.push({ key: "volume", label: "Volume", dot: "bg-emerald-400" });
 
           const enabledCustom = customScripts.filter((s) => s.enabled);
           const totalActive = mobileIndRows.length + enabledCustom.length;
@@ -4519,6 +4906,13 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 { key: "autoFvg", label: "Auto FVG", dot: "bg-emerald-400" },
                 { key: "vrvp", label: "VRVP", dot: "bg-amber-400" },
                 { key: "pivots", label: "Pivots", dot: "bg-rose-400" },
+                { key: "keltner", label: `Keltner (${indicatorSettings.keltner.emaLength}, ${indicatorSettings.keltner.mult})`, dot: "bg-teal-400" },
+                { key: "ichimoku", label: `Ichimoku (${indicatorSettings.ichimoku.conversionLength}/${indicatorSettings.ichimoku.baseLength}/${indicatorSettings.ichimoku.spanBLength})`, dot: "bg-emerald-400" },
+                { key: "parabolicSar", label: `SAR (${indicatorSettings.parabolicSar.step})`, dot: "bg-cyan-400" },
+                { key: "stochastic", label: `Stoch (${indicatorSettings.stochastic.kLength}, ${indicatorSettings.stochastic.smoothK}, ${indicatorSettings.stochastic.dLength})`, dot: "bg-sky-400" },
+                { key: "atrPane", label: `ATR (${indicatorSettings.atrPane.length})`, dot: "bg-amber-400" },
+                { key: "adxPane", label: `ADX (${indicatorSettings.adxPane.length})`, dot: "bg-zinc-200" },
+                { key: "volume", label: "Volume", dot: "bg-emerald-400" },
               ] as const
             ).map(
               (extra) => {

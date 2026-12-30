@@ -38,6 +38,12 @@ const INDICATOR_TITLES: Record<keyof IndicatorConfig, string> = {
   vwap: "Session VWAP",
   autoFvg: "Fair Value Gaps (FVG)",
   pivots: "Pivot Points Standard",
+  keltner: "Keltner Channels (KC)",
+  ichimoku: "Ichimoku Cloud",
+  parabolicSar: "Parabolic SAR (SAR)",
+  stochastic: "Stochastic Oscillator",
+  atrPane: "Average True Range (ATR)",
+  adxPane: "Average Directional Index (ADX)",
 };
 
 const InfoDot: React.FC<{ tip: string; onToggleTip?: () => void }> = ({ tip, onToggleTip }) => (
@@ -1497,6 +1503,175 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                 </>
               )}
 
+              {indicatorKey === "keltner" && (
+                <>
+                  <SectionHeading title="KELTNER CHANNELS" first />
+                  <VelaNumberRow
+                    label="EMA Length"
+                    value={draft.keltner.emaLength}
+                    min={2}
+                    max={200}
+                    tip="Center exponential moving average period."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, keltner: { ...d.keltner, emaLength: Math.max(2, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="ATR Length"
+                    value={draft.keltner.atrLength}
+                    min={2}
+                    max={100}
+                    tip="ATR volatility period for upper and lower channel bands."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, keltner: { ...d.keltner, atrLength: Math.max(2, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="ATR Multiplier"
+                    value={draft.keltner.mult}
+                    min={0.5}
+                    max={6}
+                    step={0.1}
+                    tip="Channel band width multiplier around the EMA basis."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, keltner: { ...d.keltner, mult: Math.max(0.5, Number(v.toFixed(2))) } }))
+                    }
+                  />
+                </>
+              )}
+
+              {indicatorKey === "ichimoku" && (
+                <>
+                  <SectionHeading title="ICHIMOKU CLOUD" first />
+                  <VelaNumberRow
+                    label="Conversion Line (Tenkan)"
+                    value={draft.ichimoku.conversionLength}
+                    min={2}
+                    max={100}
+                    tip="Fast midpoint lookback (default 9)."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, ichimoku: { ...d.ichimoku, conversionLength: Math.max(2, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Base Line (Kijun)"
+                    value={draft.ichimoku.baseLength}
+                    min={4}
+                    max={200}
+                    tip="Medium trend baseline midpoint (default 26)."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, ichimoku: { ...d.ichimoku, baseLength: Math.max(4, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Leading Span B"
+                    value={draft.ichimoku.spanBLength}
+                    min={8}
+                    max={300}
+                    tip="Long cloud boundary midpoint (default 52)."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, ichimoku: { ...d.ichimoku, spanBLength: Math.max(8, Math.round(v)) } }))
+                    }
+                  />
+                </>
+              )}
+
+              {indicatorKey === "parabolicSar" && (
+                <>
+                  <SectionHeading title="PARABOLIC SAR" first />
+                  <VelaNumberRow
+                    label="Acceleration Step"
+                    value={draft.parabolicSar.step}
+                    min={0.005}
+                    max={0.2}
+                    step={0.005}
+                    tip="Initial acceleration factor step (default 0.02)."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, parabolicSar: { ...d.parabolicSar, step: Math.max(0.005, Number(v.toFixed(3))) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="Max Acceleration"
+                    value={draft.parabolicSar.maxStep}
+                    min={0.05}
+                    max={1}
+                    step={0.02}
+                    tip="Maximum acceleration factor cap (default 0.2)."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, parabolicSar: { ...d.parabolicSar, maxStep: Math.max(0.05, Number(v.toFixed(2))) } }))
+                    }
+                  />
+                </>
+              )}
+
+              {indicatorKey === "stochastic" && (
+                <>
+                  <SectionHeading title="STOCHASTIC OSCILLATOR" first />
+                  <VelaNumberRow
+                    label="%K Length"
+                    value={draft.stochastic.kLength}
+                    min={2}
+                    max={100}
+                    tip="High/low range lookback for raw %K."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, stochastic: { ...d.stochastic, kLength: Math.max(2, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="%K Smoothing"
+                    value={draft.stochastic.smoothK}
+                    min={1}
+                    max={30}
+                    tip="SMA smoothing applied to %K."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, stochastic: { ...d.stochastic, smoothK: Math.max(1, Math.round(v)) } }))
+                    }
+                  />
+                  <VelaNumberRow
+                    label="%D Smoothing"
+                    value={draft.stochastic.dLength}
+                    min={1}
+                    max={30}
+                    tip="Signal line (%D) SMA period."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, stochastic: { ...d.stochastic, dLength: Math.max(1, Math.round(v)) } }))
+                    }
+                  />
+                </>
+              )}
+
+              {indicatorKey === "atrPane" && (
+                <>
+                  <SectionHeading title="AVERAGE TRUE RANGE" first />
+                  <VelaNumberRow
+                    label="ATR Length"
+                    value={draft.atrPane.length}
+                    min={2}
+                    max={100}
+                    tip="Wilder smoothing length for Average True Range volatility."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, atrPane: { length: Math.max(2, Math.round(v)) } }))
+                    }
+                  />
+                </>
+              )}
+
+              {indicatorKey === "adxPane" && (
+                <>
+                  <SectionHeading title="AVERAGE DIRECTIONAL INDEX" first />
+                  <VelaNumberRow
+                    label="DI / ADX Length"
+                    value={draft.adxPane.length}
+                    min={2}
+                    max={100}
+                    tip="Wilder period for +DI, -DI, and ADX trend strength."
+                    onChange={(v) =>
+                      setDraft((d) => ({ ...d, adxPane: { length: Math.max(2, Math.round(v)) } }))
+                    }
+                  />
+                </>
+              )}
+
               {/* Generic fallback for non-parameterized overlays */}
               {!(
                 indicatorKey === "chochSweep" ||
@@ -1516,7 +1691,13 @@ export const IndicatorSettingsModal: React.FC<IndicatorSettingsModalProps> = ({
                 indicatorKey === "sma200" ||
                 indicatorKey === "rsi" ||
                 indicatorKey === "vrvp" ||
-                indicatorKey === "tradeLevels"
+                indicatorKey === "tradeLevels" ||
+                indicatorKey === "keltner" ||
+                indicatorKey === "ichimoku" ||
+                indicatorKey === "parabolicSar" ||
+                indicatorKey === "stochastic" ||
+                indicatorKey === "atrPane" ||
+                indicatorKey === "adxPane"
               ) && (
                 <div className="py-6 text-[13px] text-[#9ca0ae]">
                   This indicator uses automatic live candle parameters. Switch to the <strong className="text-white">Properties</strong> tab to adjust execution limits.

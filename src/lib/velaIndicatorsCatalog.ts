@@ -468,7 +468,7 @@ const RAW_BASIC_GROUPS: RawBasicDef[] = [
   {
     group: "Trend strength",
     family: "Trend",
-    indicatorKey: "oscillatorMatrix",
+    indicatorKey: "adxPane",
     badge: "Own pane",
     items: [
       ["Aroon"],
@@ -481,7 +481,7 @@ const RAW_BASIC_GROUPS: RawBasicDef[] = [
   {
     group: "Volatility",
     family: "Volatility",
-    indicatorKey: "bollinger",
+    indicatorKey: "atrPane",
     badge: "Own pane",
     items: [
       ["Average True Range", "ATR"],
@@ -587,10 +587,16 @@ function resolveBasicIndicatorKey(name: string, fallback: keyof IndicatorConfig)
   const n = name.toLowerCase();
   if (n.includes("simple moving average")) return "sma200";
   if (n.includes("donchian")) return "donchian";
-  if (n.includes("macd") || n.includes("percentage price oscillator")) return "macd";
+  if (n.includes("keltner")) return "keltner";
+  if (n.includes("ichimoku")) return "ichimoku";
+  if (n.includes("parabolic sar")) return "parabolicSar";
+  if (n.includes("stochastic") || n.includes("williams %r") || n.includes("commodity channel")) return "stochastic";
+  if (n.includes("average true range") || n.includes("historical volatility") || n.includes("standard deviation") || n.includes("volatility") || n.includes("bandwidth")) return "atrPane";
+  if (n.includes("directional index") || n.includes("aroon") || n.includes("vortex") || n.includes("choppiness")) return "adxPane";
+  if (n.includes("macd") || n.includes("percentage price oscillator") || n.includes("awesome oscillator")) return "macd";
   if (n.includes("vwap") || n.includes("volume weighted average")) return "vwap";
   if (n.includes("volume") && !n.includes("weighted")) return "volume";
-  if (n.includes("supertrend") || n.includes("parabolic sar") || n.includes("chandelier")) return "superTrend";
+  if (n.includes("supertrend") || n.includes("chandelier") || n.includes("chande kroll")) return "superTrend";
   if (n.includes("pivot") || n.includes("52-week")) return "pivots";
   if (n.includes("fractal") || n.includes("zigzag")) return "priceActionConcepts";
   if (n.includes("bollinger")) return "bollinger";

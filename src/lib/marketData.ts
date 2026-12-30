@@ -578,28 +578,70 @@ export function computeATR(candles: Candle[], period = 14): (number | null)[] {
   return atr;
 }
 
-export function computeSmartSignals(candles: Candle[]): SmartSignal[] {
-  const emaFast = computeEMA(candles, 9);
-  const emaSlow = computeEMA(candles, 21);
-  const rsi = computeRSI(candles, 14);
-  const signals: SmartSignal[] = [];
-  let lastSignalIndex = -10;
+export interface SmartSignalsOptions {
+  sensitivity?: number;
+  signalMode?: "Confirmation + Exits" | "Confirmation Only" | "Contrarian + Exits";
+  presetFilter?: "None" | "Trend Filter" | "Squeeze Filter";
+}
 
-  for (let i = 22; i < candles.length - 1; i++) {
+export function computeSmartSignals(
+  candles: Candle[],
+  opts?: SmartSignalsOptions
+): SmartSignal[] {
+  const n = candles.length;
+  if (n < 26) return [];
+
+  const sens = Math.max(4, Math.min(25, Math.round(opts?.sensitivity ?? 12)));
+  const fastLen = Math.max(5, Math.round(sens * 0.75));
+  const slowLen = Math.max(fastLen + 6, Math.round(sens * 1.9));
+  const minGap = Math.max(4, Math.round(sens * 0.65));
+  const mode = opts?.signalMode ?? "Confirmation + Exits";
+  const filter = opts?.presetFilter ?? "None";
+
+  const emaFast = computeEMA(candles, fastLen);
+  const emaSlow = computeEMA(candles, slowLen);
+  const emaTrend = computeEMA(candles, 55);
+  const rsi = computeRSI(candles, 14);
+  const atr = computeATR(candles, 14);
+  const signals: SmartSignal[] = [];
+  let lastSignalIndex = -minGap;
+
+  for (let i = Math.max(slowLen, 22); i < n; i++) {
     const fPrev = emaFast[i - 1];
     const sPrev = emaSlow[i - 1];
     const fCurr = emaFast[i];
     const sCurr = emaSlow[i];
     if (fPrev == null || sPrev == null || fCurr == null || sCurr == null) continue;
-    if (i - lastSignalIndex < 8) continue;
+    if (i - lastSignalIndex < minGap) continue;
+
+    const c = candles[i];
+    const r = rsi[i] ?? 50;
+    const a = atr[i] ?? Math.max(c.high - c.low, c.close * 0.001);
+    const body = Math.abs(c.close - c.open);
+    const trendVal = emaTrend[i];
+
+    if (mode === "Contrarian + Exits") {
+      if (r <= 28 && c.close > c.open && c.low <= candles[i - 1].low) {
+        signals.push({ index: i, type: "buy", strong: r <= 22 || body > a * 0.7, price: c.low });
+        lastSignalIndex = i;
+      } else if (r >= 72 && c.close < c.open && c.high >= candles[i - 1].high) {
+        signals.push({ index: i, type: "sell", strong: r >= 78 || body > a * 0.7, price: c.high });
+        lastSignalIndex = i;
+      }
+      continue;
+    }
 
     if (fPrev <= sPrev && fCurr > sCurr) {
-      const strong = (rsi[i] ?? 50) > 53 && candles[i].volume > candles[i - 1].volume * 1.05;
-      signals.push({ index: i, type: "buy", strong, price: candles[i].low });
+      if (filter === "Trend Filter" && trendVal != null && c.close < trendVal) continue;
+      if (filter === "Squeeze Filter" && body < a * 0.35) continue;
+      const strong = r > 53 && (body >= a * 0.65 || c.close > candles[i - 1].high);
+      signals.push({ index: i, type: "buy", strong, price: c.low });
       lastSignalIndex = i;
     } else if (fPrev >= sPrev && fCurr < sCurr) {
-      const strong = (rsi[i] ?? 50) < 47 && candles[i].volume > candles[i - 1].volume * 1.05;
-      signals.push({ index: i, type: "sell", strong, price: candles[i].high });
+      if (filter === "Trend Filter" && trendVal != null && c.close > trendVal) continue;
+      if (filter === "Squeeze Filter" && body < a * 0.35) continue;
+      const strong = r < 47 && (body >= a * 0.65 || c.close < candles[i - 1].low);
+      signals.push({ index: i, type: "sell", strong, price: c.high });
       lastSignalIndex = i;
     }
   }
@@ -1910,42 +1952,77 @@ export interface NYOpenLevel {
   kind: "ny" | "midnight";
 }
 
-/** Vela "NY Opens" — Plots New York Open (13:30 UTC) and Midnight UTC Open horizontal reference lines */
+const NY_TIME_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function getNYTimeParts(unixSec: number): { dayKey: string; mins: number } {
+  const parts = NY_TIME_FMT.formatToParts(new Date(unixSec * 1000));
+  let y = "0";
+  let m = "0";
+  let d = "0";
+  let hh = 0;
+  let mm = 0;
+  for (const p of parts) {
+    if (p.type === "year") y = p.value;
+    else if (p.type === "month") m = p.value;
+    else if (p.type === "day") d = p.value;
+    else if (p.type === "hour") hh = Number(p.value) % 24;
+    else if (p.type === "minute") mm = Number(p.value);
+  }
+  return { dayKey: `${y}-${m}-${d}`, mins: hh * 60 + mm };
+}
+
+/** Vela "NY Opens" — Exact DST-aware America/New_York Midnight (00:00 ET), 08:30 ET & 09:30 ET Open levels */
 export function computeNYOpens(candles: Candle[]): NYOpenLevel[] {
   const levels: NYOpenLevel[] = [];
-  let prevDay = -1;
-  let lastNyDay = -1;
+  let prevDay = "";
+  let lastNy830Day = "";
+  let lastNy930Day = "";
 
   for (let i = 0; i < candles.length; i++) {
-    const d = new Date(candles[i].time * 1000);
-    const day = d.getUTCDate();
-    const hh = d.getUTCHours();
-    const mm = d.getUTCMinutes();
+    const c = candles[i];
+    if (!Number.isFinite(c.time)) continue;
+    const { dayKey, mins } = getNYTimeParts(c.time);
 
-    if (day !== prevDay && i > 0) {
-      prevDay = day;
+    if (prevDay && dayKey !== prevDay) {
       levels.push({
         startIdx: i,
-        price: candles[i].open,
-        label: "Midnight UTC",
+        price: c.open,
+        label: "NY Midnight",
         kind: "midnight",
       });
-    } else if (prevDay === -1) {
-      prevDay = day;
     }
+    prevDay = dayKey;
 
-    if (day !== lastNyDay && ((hh === 13 && mm >= 30) || hh === 14)) {
-      lastNyDay = day;
+    if (dayKey !== lastNy830Day && mins >= 8 * 60 + 30 && mins < 9 * 60 + 30) {
+      lastNy830Day = dayKey;
       levels.push({
         startIdx: i,
-        price: candles[i].open,
-        label: "NY Open",
+        price: c.open,
+        label: "NY 08:30",
+        kind: "ny",
+      });
+    }
+
+    if (dayKey !== lastNy930Day && mins >= 9 * 60 + 30 && mins < 11 * 60) {
+      lastNy930Day = dayKey;
+      levels.push({
+        startIdx: i,
+        price: c.open,
+        label: "NY 09:30 Open",
         kind: "ny",
       });
     }
   }
 
-  return levels.slice(-4);
+  return levels.slice(-5);
 }
 
 export interface ChochSweepEvent {
@@ -2064,6 +2141,7 @@ export function computeSMA(candles: Candle[], period: number): (number | null)[]
 
 export function computeSessionVWAP(candles: Candle[]): (number | null)[] {
   const out: (number | null)[] = new Array(candles.length).fill(null);
+  const hasRealVolume = candles.some((c) => c.volume > 1);
   let cumPV = 0;
   let cumV = 0;
   let curDay = -1;
@@ -2076,10 +2154,14 @@ export function computeSessionVWAP(candles: Candle[]): (number | null)[] {
       cumV = 0;
     }
     const tp = (c.high + c.low + c.close) / 3;
-    const v = Math.max(0, c.volume);
-    cumPV += tp * v;
-    cumV += v;
-    out[i] = cumV > 0 ? cumPV / cumV : null;
+    // Use real exchange volume when provided; on spot FX/metals feeds where volume is 0/1,
+    // weight by real bar range activity so VWAP stays accurate and live on every tick.
+    const w = hasRealVolume
+      ? Math.max(0, c.volume)
+      : Math.max(c.high - c.low, c.close * 1e-5);
+    cumPV += tp * w;
+    cumV += w;
+    out[i] = cumV > 0 ? cumPV / cumV : tp;
   }
   return out;
 }
@@ -2143,9 +2225,11 @@ export function computeVRVP(candles: Candle[], firstIdx: number, lastIdx: number
 
   let hi = -Infinity;
   let lo = Infinity;
+  let hasRealVol = false;
   for (let i = start; i <= end; i++) {
     if (candles[i].high > hi) hi = candles[i].high;
     if (candles[i].low < lo) lo = candles[i].low;
+    if (candles[i].volume > 1) hasRealVol = true;
   }
   const span = Math.max(hi - lo, 1e-6);
   const step = span / bins;
@@ -2161,9 +2245,15 @@ export function computeVRVP(candles: Candle[], firstIdx: number, lastIdx: number
     const c = candles[i];
     const tp = (c.high + c.low + c.close) / 3;
     const bIdx = Math.max(0, Math.min(bins - 1, Math.floor((tp - lo) / step)));
-    const v = Math.max(0, c.volume);
-    raw[bIdx].vol += v;
-    if (c.orderFlowAvailable) raw[bIdx].buyVol += c.buyVolume;
+    const weight = hasRealVol
+      ? Math.max(0, c.volume)
+      : Math.max(c.high - c.low, span * 0.004);
+    raw[bIdx].vol += weight;
+    if (c.orderFlowAvailable) {
+      raw[bIdx].buyVol += c.buyVolume;
+    } else if (c.close >= c.open) {
+      raw[bIdx].buyVol += weight;
+    }
   }
 
   let maxVol = 0;
@@ -2186,9 +2276,27 @@ export interface PivotLevels {
   s2: number;
 }
 
+/** Real Floor Pivot Points computed from the exact previous completed UTC trading day's H/L/C */
 export function computePivotPoints(candles: Candle[]): PivotLevels | null {
   if (candles.length < 12) return null;
-  const slice = candles.slice(-Math.min(48, candles.length));
+  const lastDay = Math.floor(candles[candles.length - 1].time / 86_400);
+  let prevDay = -1;
+  for (let i = candles.length - 1; i >= 0; i--) {
+    const d = Math.floor(candles[i].time / 86_400);
+    if (d < lastDay) {
+      prevDay = d;
+      break;
+    }
+  }
+
+  let slice: Candle[];
+  if (prevDay !== -1) {
+    slice = candles.filter((c) => Math.floor(c.time / 86_400) === prevDay);
+  } else {
+    slice = candles.slice(-Math.min(48, candles.length), -1);
+  }
+  if (!slice.length) slice = candles.slice(-Math.min(48, candles.length));
+
   const h = Math.max(...slice.map((c) => c.high));
   const l = Math.min(...slice.map((c) => c.low));
   const c = slice[slice.length - 1].close;
@@ -2677,15 +2785,18 @@ export interface CVDResult {
   deltas: number[];
   cvd: number[];
   available: boolean;
+  mode: "exchange" | "ohlc";
 }
 
 export function computeCVD(
   candles: Candle[],
   anchor: "Session" | "Day" | "Week" | "Month" = "Month"
 ): CVDResult {
-  if (!candles.length || !candles.every((c) => c.orderFlowAvailable)) {
-    return { deltas: [], cvd: [], available: false };
+  if (!candles.length) {
+    return { deltas: [], cvd: [], available: false, mode: "ohlc" };
   }
+  const hasExchangeOF = candles.every((c) => c.orderFlowAvailable);
+  const hasRealVol = candles.some((c) => c.volume > 1);
   const n = candles.length;
   const deltas: number[] = new Array(n).fill(0);
   const cvd: number[] = new Array(n).fill(0);
@@ -2705,12 +2816,21 @@ export function computeCVD(
       running = 0;
       previousAnchor = anchorKey;
     }
-    const delta = c.buyVolume - c.sellVolume;
+    let delta: number;
+    if (hasExchangeOF) {
+      delta = c.buyVolume - c.sellVolume;
+    } else {
+      const rng = Math.max(c.high - c.low, c.close * 1e-5);
+      const clv = (2 * c.close - c.high - c.low) / rng; // -1..+1
+      const bodyBias = (c.close - c.open) / rng; // -1..+1
+      const weight = hasRealVol ? Math.max(c.volume, 1) : (c.high - c.low) * 100;
+      delta = Math.max(-1, Math.min(1, clv * 0.5 + bodyBias * 0.5)) * weight;
+    }
     deltas[i] = delta;
     running += delta;
     cvd[i] = running;
   }
-  return { deltas, cvd, available: true };
+  return { deltas, cvd, available: true, mode: hasExchangeOF ? "exchange" : "ohlc" };
 }
 
 export interface VolumeBubble {
@@ -2728,18 +2848,27 @@ export function computeVolumeBubbles(
   const n = candles.length;
   if (n < 15) return [];
   const win = 24;
+  const hasRealVol = candles.some((c) => c.volume > 1);
+  const metric = (c: Candle) => {
+    if (hasRealVol) return Math.max(0, c.volume);
+    const rng = Math.max(c.high - c.low, 0);
+    const body = Math.abs(c.close - c.open);
+    return rng * (1 + body / Math.max(rng, 1e-6));
+  };
   const bubbles: VolumeBubble[] = [];
   for (let i = win; i < n; i++) {
     let mean = 0;
-    for (let k = i - win; k < i; k++) mean += candles[k].volume;
+    for (let k = i - win; k < i; k++) mean += metric(candles[k]);
     mean /= win;
     let variance = 0;
     for (let k = i - win; k < i; k++) {
-      const d = candles[k].volume - mean;
+      const d = metric(candles[k]) - mean;
       variance += d * d;
     }
-    const sd = Math.sqrt(variance / win) || 1;
-    const z = (candles[i].volume - mean) / sd;
+    const sd = Math.sqrt(variance / win);
+    if (sd <= 1e-9) continue;
+    const val = metric(candles[i]);
+    const z = (val - mean) / sd;
     if (z >= thresholdMult) {
       const c = candles[i];
       const buyDominant = c.close >= c.open;
@@ -2747,11 +2876,257 @@ export function computeVolumeBubbles(
       bubbles.push({
         index: i,
         price,
-        volume: c.volume,
+        volume: val,
         buyDominant,
         intensity: Math.min(1, (z - thresholdMult) / 2.6 + 0.25),
       });
     }
   }
   return bubbles;
+}
+
+// ============================================================================
+// REAL-DATA BUILT-IN TECHNICAL INDICATORS (Keltner, Ichimoku, SAR, Stoch, ADX)
+// ============================================================================
+
+export interface KeltnerResult {
+  upper: (number | null)[];
+  mid: (number | null)[];
+  lower: (number | null)[];
+}
+
+export function computeKeltnerChannels(
+  candles: Candle[],
+  emaLen = 20,
+  atrLen = 10,
+  mult = 2
+): KeltnerResult {
+  const n = candles.length;
+  const mid = computeEMA(candles, Math.max(2, emaLen));
+  const atr = computeATR(candles, Math.max(2, atrLen));
+  const upper: (number | null)[] = new Array(n).fill(null);
+  const lower: (number | null)[] = new Array(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    if (mid[i] != null && atr[i] != null) {
+      upper[i] = (mid[i] as number) + (atr[i] as number) * mult;
+      lower[i] = (mid[i] as number) - (atr[i] as number) * mult;
+    }
+  }
+  return { upper, mid, lower };
+}
+
+export interface IchimokuResult {
+  tenkan: (number | null)[];
+  kijun: (number | null)[];
+  spanA: (number | null)[];
+  spanB: (number | null)[];
+}
+
+export function computeIchimoku(
+  candles: Candle[],
+  convLen = 9,
+  baseLen = 26,
+  spanBLen = 52
+): IchimokuResult {
+  const n = candles.length;
+  const midpoint = (idx: number, period: number): number | null => {
+    if (idx < period - 1) return null;
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let k = idx - period + 1; k <= idx; k++) {
+      if (candles[k].high > hi) hi = candles[k].high;
+      if (candles[k].low < lo) lo = candles[k].low;
+    }
+    return (hi + lo) / 2;
+  };
+  const tenkan: (number | null)[] = new Array(n).fill(null);
+  const kijun: (number | null)[] = new Array(n).fill(null);
+  const spanA: (number | null)[] = new Array(n).fill(null);
+  const spanB: (number | null)[] = new Array(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    const t = midpoint(i, Math.max(2, convLen));
+    const k = midpoint(i, Math.max(4, baseLen));
+    tenkan[i] = t;
+    kijun[i] = k;
+    if (t != null && k != null) spanA[i] = (t + k) / 2;
+    spanB[i] = midpoint(i, Math.max(8, spanBLen));
+  }
+  return { tenkan, kijun, spanA, spanB };
+}
+
+export interface ParabolicSARPoint {
+  value: number;
+  dir: "bull" | "bear";
+}
+
+export function computeParabolicSAR(
+  candles: Candle[],
+  step = 0.02,
+  maxStep = 0.2
+): ParabolicSARPoint[] {
+  const n = candles.length;
+  if (n < 3) return [];
+  const out: ParabolicSARPoint[] = new Array(n);
+  let bull = candles[1].close >= candles[0].close;
+  let af = step;
+  let ep = bull ? Math.max(candles[0].high, candles[1].high) : Math.min(candles[0].low, candles[1].low);
+  let sar = bull ? Math.min(candles[0].low, candles[1].low) : Math.max(candles[0].high, candles[1].high);
+  out[0] = { value: sar, dir: bull ? "bull" : "bear" };
+
+  for (let i = 1; i < n; i++) {
+    const c = candles[i];
+    const prev = candles[i - 1];
+    sar = sar + af * (ep - sar);
+    if (bull) {
+      sar = Math.min(sar, prev.low, i > 1 ? candles[i - 2].low : prev.low);
+      if (c.low < sar) {
+        bull = false;
+        sar = ep;
+        ep = c.low;
+        af = step;
+      } else if (c.high > ep) {
+        ep = c.high;
+        af = Math.min(maxStep, af + step);
+      }
+    } else {
+      sar = Math.max(sar, prev.high, i > 1 ? candles[i - 2].high : prev.high);
+      if (c.high > sar) {
+        bull = true;
+        sar = ep;
+        ep = c.high;
+        af = step;
+      } else if (c.low < ep) {
+        ep = c.low;
+        af = Math.min(maxStep, af + step);
+      }
+    }
+    out[i] = { value: sar, dir: bull ? "bull" : "bear" };
+  }
+  return out;
+}
+
+export interface StochasticResult {
+  k: (number | null)[];
+  d: (number | null)[];
+}
+
+export function computeStochastic(
+  candles: Candle[],
+  kLen = 14,
+  smoothK = 3,
+  dLen = 3
+): StochasticResult {
+  const n = candles.length;
+  const rawK: (number | null)[] = new Array(n).fill(null);
+  const len = Math.max(2, kLen);
+  for (let i = len - 1; i < n; i++) {
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = i - len + 1; j <= i; j++) {
+      if (candles[j].high > hi) hi = candles[j].high;
+      if (candles[j].low < lo) lo = candles[j].low;
+    }
+    rawK[i] = hi > lo ? ((candles[i].close - lo) / (hi - lo)) * 100 : 50;
+  }
+  const smaArr = (arr: (number | null)[], period: number): (number | null)[] => {
+    const out: (number | null)[] = new Array(n).fill(null);
+    const p = Math.max(1, period);
+    for (let i = 0; i < n; i++) {
+      if (arr[i] == null) continue;
+      let sum = 0;
+      let cnt = 0;
+      for (let j = Math.max(0, i - p + 1); j <= i; j++) {
+        if (arr[j] != null) {
+          sum += arr[j] as number;
+          cnt++;
+        }
+      }
+      if (cnt === p) out[i] = sum / p;
+    }
+    return out;
+  };
+  const k = smaArr(rawK, smoothK);
+  const d = smaArr(k, dLen);
+  return { k, d };
+}
+
+export interface ADXResult {
+  adx: (number | null)[];
+  plusDI: (number | null)[];
+  minusDI: (number | null)[];
+}
+
+export function computeADX(candles: Candle[], period = 14): ADXResult {
+  const n = candles.length;
+  const p = Math.max(2, period);
+  const adx: (number | null)[] = new Array(n).fill(null);
+  const plusDI: (number | null)[] = new Array(n).fill(null);
+  const minusDI: (number | null)[] = new Array(n).fill(null);
+  if (n < p + 2) return { adx, plusDI, minusDI };
+
+  let trS = 0;
+  let dmPlusS = 0;
+  let dmMinusS = 0;
+  const dxArr: (number | null)[] = new Array(n).fill(null);
+
+  for (let i = 1; i < n; i++) {
+    const c = candles[i];
+    const prev = candles[i - 1];
+    const upMove = c.high - prev.high;
+    const downMove = prev.low - c.low;
+    const dmPlus = upMove > downMove && upMove > 0 ? upMove : 0;
+    const dmMinus = downMove > upMove && downMove > 0 ? downMove : 0;
+    const tr = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - prev.close),
+      Math.abs(c.low - prev.close)
+    );
+
+    if (i <= p) {
+      trS += tr;
+      dmPlusS += dmPlus;
+      dmMinusS += dmMinus;
+      if (i === p && trS > 0) {
+        const pdi = (dmPlusS / trS) * 100;
+        const mdi = (dmMinusS / trS) * 100;
+        plusDI[i] = pdi;
+        minusDI[i] = mdi;
+        const denom = pdi + mdi;
+        dxArr[i] = denom > 0 ? (Math.abs(pdi - mdi) / denom) * 100 : 0;
+      }
+    } else {
+      trS = trS - trS / p + tr;
+      dmPlusS = dmPlusS - dmPlusS / p + dmPlus;
+      dmMinusS = dmMinusS - dmMinusS / p + dmMinus;
+      if (trS > 0) {
+        const pdi = (dmPlusS / trS) * 100;
+        const mdi = (dmMinusS / trS) * 100;
+        plusDI[i] = pdi;
+        minusDI[i] = mdi;
+        const denom = pdi + mdi;
+        dxArr[i] = denom > 0 ? (Math.abs(pdi - mdi) / denom) * 100 : 0;
+      }
+    }
+  }
+
+  let dxSum = 0;
+  let dxCnt = 0;
+  let prevAdx: number | null = null;
+  for (let i = p; i < n; i++) {
+    const dx = dxArr[i];
+    if (dx == null) continue;
+    if (prevAdx == null) {
+      dxSum += dx;
+      dxCnt++;
+      if (dxCnt === p) {
+        prevAdx = dxSum / p;
+        adx[i] = prevAdx;
+      }
+    } else {
+      prevAdx = (prevAdx * (p - 1) + dx) / p;
+      adx[i] = prevAdx;
+    }
+  }
+
+  return { adx, plusDI, minusDI };
 }

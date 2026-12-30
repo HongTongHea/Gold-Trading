@@ -518,6 +518,30 @@ export const GoldTradingTerminal: React.FC = () => {
               ...DEFAULT_INDICATOR_SETTINGS.vrvp,
               ...(saved.indicatorSettings.vrvp ?? {}),
             },
+            keltner: {
+              ...DEFAULT_INDICATOR_SETTINGS.keltner,
+              ...(saved.indicatorSettings.keltner ?? {}),
+            },
+            ichimoku: {
+              ...DEFAULT_INDICATOR_SETTINGS.ichimoku,
+              ...(saved.indicatorSettings.ichimoku ?? {}),
+            },
+            parabolicSar: {
+              ...DEFAULT_INDICATOR_SETTINGS.parabolicSar,
+              ...(saved.indicatorSettings.parabolicSar ?? {}),
+            },
+            stochastic: {
+              ...DEFAULT_INDICATOR_SETTINGS.stochastic,
+              ...(saved.indicatorSettings.stochastic ?? {}),
+            },
+            atrPane: {
+              ...DEFAULT_INDICATOR_SETTINGS.atrPane,
+              ...(saved.indicatorSettings.atrPane ?? {}),
+            },
+            adxPane: {
+              ...DEFAULT_INDICATOR_SETTINGS.adxPane,
+              ...(saved.indicatorSettings.adxPane ?? {}),
+            },
             tradeLevels: {
               ...DEFAULT_INDICATOR_SETTINGS.tradeLevels,
               ...(saved.indicatorSettings.tradeLevels ?? {}),

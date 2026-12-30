@@ -185,6 +185,12 @@ export interface IndicatorConfig {
   autoFvg?: boolean;
   vrvp?: boolean;
   pivots?: boolean;
+  keltner?: boolean;
+  ichimoku?: boolean;
+  parabolicSar?: boolean;
+  stochastic?: boolean;
+  atrPane?: boolean;
+  adxPane?: boolean;
 }
 
 export interface IndicatorSettings {
@@ -295,6 +301,31 @@ export interface IndicatorSettings {
   vrvp: {
     bins: number;
     showPoc: boolean;
+  };
+  keltner: {
+    emaLength: number;
+    atrLength: number;
+    mult: number;
+  };
+  ichimoku: {
+    conversionLength: number;
+    baseLength: number;
+    spanBLength: number;
+  };
+  parabolicSar: {
+    step: number;
+    maxStep: number;
+  };
+  stochastic: {
+    kLength: number;
+    smoothK: number;
+    dLength: number;
+  };
+  atrPane: {
+    length: number;
+  };
+  adxPane: {
+    length: number;
   };
   tradeLevels: {
     atrLength: number;
@@ -426,6 +457,31 @@ export const DEFAULT_INDICATOR_SETTINGS: IndicatorSettings = {
   vrvp: {
     bins: 24,
     showPoc: true,
+  },
+  keltner: {
+    emaLength: 20,
+    atrLength: 10,
+    mult: 2,
+  },
+  ichimoku: {
+    conversionLength: 9,
+    baseLength: 26,
+    spanBLength: 52,
+  },
+  parabolicSar: {
+    step: 0.02,
+    maxStep: 0.2,
+  },
+  stochastic: {
+    kLength: 14,
+    smoothK: 3,
+    dLength: 3,
+  },
+  atrPane: {
+    length: 14,
+  },
+  adxPane: {
+    length: 14,
   },
   tradeLevels: {
     atrLength: 14,
