@@ -119,18 +119,42 @@ export const BottomDrawer: React.FC<BottomDrawerProps> = ({
                 type="button"
                 onClick={onRefreshData}
                 disabled={isRefreshing}
-                title="Refresh live chart & market data"
+                title={isRefreshing ? "Loading live data..." : "Refresh live chart & market data"}
                 aria-label="Refresh live data"
-                className={`h-6 px-1.5 rounded flex items-center gap-1 text-[11px] font-medium transition ${
+                className={`h-6 px-2 rounded-full flex items-center gap-1.5 text-[11px] font-medium transition ${
                   isRefreshing
-                    ? "bg-tv-up/12 text-tv-up"
-                    : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
+                    ? "bg-[#3b82f6]/15 text-[#60a5fa]"
+                    : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg active:scale-95"
                 }`}
               >
-                <RefreshCw
-                  className={`w-3 h-3 ${isRefreshing ? "animate-spin text-tv-up" : ""}`}
-                />
-                <span className="hidden md:inline">{isRefreshing ? "Syncing" : "Refresh"}</span>
+                {isRefreshing ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden="true"
+                    className="chrome-spinner-svg w-3.5 h-3.5 shrink-0"
+                  >
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="8.5"
+                      stroke="currentColor"
+                      strokeOpacity="0.2"
+                      strokeWidth="2.5"
+                    />
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="8.5"
+                      stroke="#60a5fa"
+                      strokeWidth="2.5"
+                      className="chrome-spinner-arc"
+                    />
+                  </svg>
+                ) : (
+                  <RefreshCw className="w-3 h-3" />
+                )}
+                <span className="hidden md:inline">{isRefreshing ? "Loading..." : "Refresh"}</span>
               </button>
             </>
           )}

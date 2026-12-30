@@ -4832,8 +4832,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           <div
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className={`absolute bottom-8 sm:bottom-9 left-2 sm:left-3 z-20 rounded-xl bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl overflow-hidden text-[11px] transition-all ${
-              signalHudCollapsed ? "w-auto max-w-[calc(100%-96px)]" : "w-[238px] sm:w-[254px]"
+            className={`absolute bottom-8 sm:bottom-9 left-2 sm:left-3 z-20 bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl overflow-hidden text-[11px] transition-all ${
+              signalHudCollapsed
+                ? "w-auto max-w-[calc(100%-218px)] sm:max-w-[calc(100%-96px)] rounded-[10px] sm:rounded-xl"
+                : "w-[238px] sm:w-[254px] rounded-xl"
             }`}
           >
             {/* Header: BUY/SELL Position Badge + Live Win Rate + Status + Collapse Toggle */}
@@ -4847,7 +4849,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                   setSignalHudCollapsed((v) => !v);
                 }
               }}
-              className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-tv-border bg-tv-elev/90 cursor-pointer"
+              className={`flex items-center justify-between gap-1.5 sm:gap-2 bg-tv-elev/90 cursor-pointer ${
+                signalHudCollapsed
+                  ? "h-[30px] sm:h-auto px-2 sm:px-2.5 sm:py-1.5"
+                  : "px-2.5 py-1.5 border-b border-tv-border"
+              }`}
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
@@ -5230,52 +5236,68 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       </div>
       )}
 
-      {/* Mobile Floating Compact Chart Controls (Thumb-Friendly Zoom −/+ · Reset ↺ · Jump ») */}
-      {replayMode !== "selecting" && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          className="sm:hidden absolute bottom-[72px] right-[94px] z-10 flex items-center gap-1"
-        >
-          {(rightOffset < -2 || Math.abs(yScaleFactor - 1) > 0.08 || Math.abs(yPanPrice) > 0.01) && (
-            <button
-              type="button"
-              onClick={handleJumpToLatest}
-              title="Jump to latest candle & auto-fit scale"
-              className="h-8 w-8 rounded-lg bg-tv-surface/92 backdrop-blur-sm border border-tv-border-strong text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg shadow-md flex items-center justify-center transition"
-            >
-              <ChevronsRight className="w-4 h-4" />
-            </button>
-          )}
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-tv-surface/88 backdrop-blur-sm border border-tv-border/90 shadow-md">
-            <button
-              type="button"
-              onClick={() => handleZoomStep("out")}
-              title="Zoom Out"
-              className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleZoomStep("in")}
-              title="Zoom In"
-              className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <div className="h-3.5 w-[1px] bg-tv-border mx-0.5" />
-            <button
-              type="button"
-              onClick={handleResetView}
-              title="Reset chart view"
-              className="w-7 h-7 rounded-md flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
+      {/* Mobile Floating Compact Chart Controls (Aligned flush with collapsed MODEL pill at bottom-8) */}
+      {replayMode !== "selecting" && (() => {
+        const modelExpandedOnMobile =
+          !signalHudCollapsed && isIndVisible("tradeLevels") && Boolean(displayedSetup) && !isMultiLayout;
+        const showJump =
+          rightOffset < -2 || Math.abs(yScaleFactor - 1) > 0.08 || Math.abs(yPanPrice) > 0.01;
+
+        return (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className={`sm:hidden absolute right-[94px] z-20 transition-all ${
+              modelExpandedOnMobile ? "bottom-[288px]" : "bottom-8"
+            }`}
+          >
+            <div className="h-[32px] flex items-center gap-0.5 px-1 rounded-[10px] bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl">
+              {showJump && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleJumpToLatest}
+                    title="Jump to latest candle & auto-fit scale"
+                    aria-label="Jump to latest candle"
+                    className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+                  >
+                    <ChevronsRight className="w-3.5 h-3.5" />
+                  </button>
+                  <div className="h-3.5 w-[1px] bg-tv-border/90 mx-0.5" />
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => handleZoomStep("out")}
+                title="Zoom Out"
+                aria-label="Zoom Out"
+                className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoomStep("in")}
+                title="Zoom In"
+                aria-label="Zoom In"
+                className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <div className="h-3.5 w-[1px] bg-tv-border/90 mx-0.5" />
+              <button
+                type="button"
+                onClick={handleResetView}
+                title="Reset chart view"
+                aria-label="Reset chart view"
+                className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Vela-Style Bottom-Right Compact Signal Dashboard Table (Optimal Sensitivity & Trend Strength) */}
       {isIndVisible("smartSignals") &&
@@ -5355,16 +5377,16 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         </div>
       )}
 
-      {/* Ultra-slim institutional top progress bar when syncing/refreshing live candles */}
+      {/* Chrome-style blue top loading bar when syncing/refreshing live candles */}
       {(isLoading || isRefreshing) && (
-        <div className="pointer-events-none absolute top-0 inset-x-0 h-[2px] z-30 overflow-hidden bg-tv-border/40">
-          <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-transparent via-tv-up to-transparent tv-progress-sweep" />
+        <div className="pointer-events-none absolute top-0 inset-x-0 h-[2.5px] z-30 overflow-hidden bg-[#3b82f6]/15">
+          <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-transparent via-[#60a5fa] to-transparent tv-progress-sweep shadow-[0_0_8px_rgba(96,165,250,0.8)]" />
         </div>
       )}
 
-      {/* Clean ghost-candlestick chart skeleton while real market candles sync */}
-      {candles.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col bg-tv-canvas overflow-hidden">
+      {/* Clean ghost-candlestick chart skeleton & centered TH-VIEW-TRADER loading card (on initial load AND Refresh click) */}
+      {(candles.length === 0 || isRefreshing) && (
+        <div className="pointer-events-none absolute inset-0 z-40 flex flex-col bg-tv-canvas overflow-hidden">
           {/* Subtle ghost candlestick silhouette & right-axis shimmer ticks */}
           <div className="flex-1 flex min-h-0">
             <div className="flex-1 relative flex items-end justify-around px-6 pb-10 pt-16 gap-2 opacity-65">
@@ -5450,7 +5472,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-tv-fg-muted">
                 <span className="w-1.5 h-1.5 rounded-full bg-tv-up tv-live-dot" />
                 <span>
-                  {isLoading ? "Loading real-time candles" : "Syncing live market feed"}
+                  {isLoading || isRefreshing ? "Loading real-time candles" : "Syncing live market feed"}
                 </span>
               </div>
             </div>

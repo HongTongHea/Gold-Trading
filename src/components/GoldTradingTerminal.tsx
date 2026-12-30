@@ -1014,11 +1014,26 @@ export const GoldTradingTerminal: React.FC = () => {
 
   const visibleSeriesSignature = visibleCells.map((c) => `${c.symbol}:${c.timeframe}`).join("|");
 
-  // Manual Refresh button: smoothly re-syncs visible candles, live quotes, and order book
+  // Manual Refresh button: Chrome-style progress bar + tab spinner + live re-sync
+  const [refreshProgress, setRefreshProgress] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isRefreshing) return;
+    setRefreshProgress(24);
+    const t1 = setTimeout(() => setRefreshProgress(58), 160);
+    const t2 = setTimeout(() => setRefreshProgress(84), 420);
+    const t3 = setTimeout(() => setRefreshProgress(93), 700);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+    };
+  }, [isRefreshing]);
+
   const handleRefreshData = useCallback(async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
-    const minSpin = new Promise((resolve) => setTimeout(resolve, 480));
+    const minSpin = new Promise((resolve) => setTimeout(resolve, 780));
     try {
       const pairs = visibleCells.map((c) => ({ symbol: c.symbol, timeframe: c.timeframe }));
       await Promise.all([
@@ -1051,7 +1066,11 @@ export const GoldTradingTerminal: React.FC = () => {
           .catch(() => {}),
       ]);
     } finally {
+      setRefreshProgress(100);
       setIsRefreshing(false);
+      setTimeout(() => {
+        setRefreshProgress((prev) => (prev === 100 ? 0 : prev));
+      }, 260);
     }
   }, [isRefreshing, visibleCells, fetchRealQuotes, fetchRealCandlesFor, activeCell.symbol]);
   useEffect(() => {
@@ -1846,7 +1865,28 @@ export const GoldTradingTerminal: React.FC = () => {
   );
 
   return (
-    <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-tv-bg text-tv-fg">
+    <div className="relative h-[100dvh] w-screen flex flex-col overflow-hidden bg-tv-bg text-tv-fg">
+      {/* Chrome-Style Top Linear Loading Progress Bar (sweeps 0% -> 100% on Refresh) */}
+      {refreshProgress > 0 && (
+        <div
+          role="progressbar"
+          aria-label="Refreshing live chart data"
+          aria-valuenow={refreshProgress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className={`pointer-events-none fixed top-0 inset-x-0 h-[2.5px] z-[60] overflow-hidden bg-[#3b82f6]/15 transition-opacity duration-200 ${
+            refreshProgress >= 100 ? "opacity-0" : "opacity-100"
+          }`}
+        >
+          <div
+            style={{ width: `${refreshProgress}%` }}
+            className="relative h-full bg-gradient-to-r from-[#2563eb] via-[#60a5fa] to-[#93c5fd] shadow-[0_0_10px_rgba(96,165,250,0.85)] transition-[width] duration-200 ease-out overflow-hidden"
+          >
+            <div className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/60 to-transparent chrome-bar-shimmer" />
+          </div>
+        </div>
+      )}
+
       {/* 0. TH-VIEW-TRADER Chart Workspace Tab Bar (Switchable Symbol/Timeframe Tabs + Add Tab) */}
       <TabBar
         tabs={tabBarItems}

@@ -40,6 +40,32 @@ interface TabBarProps {
   onChangeTheme: (theme: ThemeMode) => void;
 }
 
+const ChromeTabSpinner: React.FC<{ className?: string }> = ({ className = "w-4 h-4" }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    aria-hidden="true"
+    className={`chrome-spinner-svg shrink-0 ${className}`}
+  >
+    <circle
+      cx="12"
+      cy="12"
+      r="8.5"
+      stroke="currentColor"
+      strokeOpacity="0.18"
+      strokeWidth="2.4"
+    />
+    <circle
+      cx="12"
+      cy="12"
+      r="8.5"
+      stroke="#60a5fa"
+      strokeWidth="2.4"
+      className="chrome-spinner-arc"
+    />
+  </svg>
+);
+
 export const TabBar: React.FC<TabBarProps> = ({
   tabs,
   activeTabId,
@@ -85,7 +111,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   return (
     <div
       ref={barRef}
-      className="h-[36px] sm:h-[38px] w-full shrink-0 flex items-end justify-between px-2 sm:px-2.5 bg-tv-bg border-b border-tv-border z-40 select-none"
+      className="relative h-[36px] sm:h-[38px] w-full shrink-0 flex items-end justify-between px-2 sm:px-2.5 bg-tv-bg border-b border-tv-border z-40 select-none"
     >
       {/* Left: TH-VIEW-TRADER Brand + Browser-Style Switchable Chart Tabs */}
       <div className="flex items-end gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
@@ -139,7 +165,11 @@ export const TabBar: React.FC<TabBarProps> = ({
                       : "bg-transparent text-tv-fg-secondary hover:bg-tv-hover/40 hover:text-tv-fg rounded-t-[8px]"
                   }`}
                 >
-                  <MarketAssetIcon symbol={tab.symbol} size="xs" />
+                  {isActive && isRefreshing ? (
+                    <ChromeTabSpinner className="w-[15px] h-[15px]" />
+                  ) : (
+                    <MarketAssetIcon symbol={tab.symbol} size="xs" />
+                  )}
 
                   <span
                     className={`text-[12px] tracking-tight whitespace-nowrap ${
@@ -247,15 +277,19 @@ export const TabBar: React.FC<TabBarProps> = ({
             type="button"
             onClick={onRefreshData}
             disabled={isRefreshing}
-            title="Refresh live market feed"
+            title={isRefreshing ? "Loading..." : "Reload live market feed"}
             aria-label="Refresh live market feed"
-            className={`flex items-center justify-center w-6 h-6 rounded transition ${
+            className={`flex items-center justify-center w-6 h-6 rounded-full transition ${
               isRefreshing
-                ? "bg-tv-up/12 text-tv-up"
-                : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg"
+                ? "bg-[#3b82f6]/15 text-[#60a5fa]"
+                : "text-tv-fg-secondary hover:bg-tv-hover hover:text-tv-fg active:scale-95"
             }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            {isRefreshing ? (
+              <ChromeTabSpinner className="w-3.5 h-3.5" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
           </button>
         )}
 

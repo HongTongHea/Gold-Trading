@@ -199,6 +199,53 @@ body {
   animation: tvProgressSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Authentic Google Chrome / Material Circular Tab & Button Spinner */
+@keyframes chromeSpinRotate {
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes chromeSpinDash {
+  0% {
+    stroke-dasharray: 2, 100;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 38, 100;
+    stroke-dashoffset: -12;
+  }
+  100% {
+    stroke-dasharray: 2, 100;
+    stroke-dashoffset: -50;
+  }
+}
+
+.chrome-spinner-svg {
+  animation: chromeSpinRotate 1.4s linear infinite;
+}
+
+.chrome-spinner-arc {
+  stroke-dasharray: 30, 100;
+  stroke-dashoffset: 0;
+  stroke-linecap: round;
+  animation: chromeSpinDash 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Authentic Google Chrome Top Progress Bar Shimmer */
+@keyframes chromeBarShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.chrome-bar-shimmer {
+  animation: chromeBarShimmer 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @keyframes tvGhostBreath {
   0%, 100% {
     opacity: 0.28;
