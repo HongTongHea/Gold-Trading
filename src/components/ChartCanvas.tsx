@@ -4832,10 +4832,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           <div
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className={`absolute bottom-8 sm:bottom-9 left-2 sm:left-3 z-20 bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl overflow-hidden text-[11px] transition-all ${
+            className={`absolute left-2 sm:left-3 sm:bottom-9 z-30 bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl overflow-hidden text-[11px] transition-all ${
               signalHudCollapsed
-                ? "w-auto max-w-[calc(100%-218px)] sm:max-w-[calc(100%-96px)] rounded-[10px] sm:rounded-xl"
-                : "w-[238px] sm:w-[254px] rounded-xl"
+                ? "bottom-8 h-[32px] sm:h-auto w-auto max-w-[calc(100%-214px)] sm:max-w-[calc(100%-96px)] rounded-[10px] sm:rounded-xl"
+                : "bottom-[70px] w-[238px] sm:w-[254px] rounded-xl"
             }`}
           >
             {/* Header: BUY/SELL Position Badge + Live Win Rate + Status + Collapse Toggle */}
@@ -4851,7 +4851,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
               }}
               className={`flex items-center justify-between gap-1.5 sm:gap-2 bg-tv-elev/90 cursor-pointer ${
                 signalHudCollapsed
-                  ? "h-[30px] sm:h-auto px-2 sm:px-2.5 sm:py-1.5"
+                  ? "h-full px-2 sm:px-2.5 sm:py-1.5"
                   : "px-2.5 py-1.5 border-b border-tv-border"
               }`}
             >
@@ -4888,14 +4888,15 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 </span>
                 {signalHudCollapsed && tlCfg.showWinRate && bt.totalTrades > 0 && (
                   <span className="font-mono text-[10px] font-semibold text-emerald-400 whitespace-nowrap">
-                    WR {bt.winRatePct.toFixed(0)}%
+                    <span className="hidden sm:inline">WR </span>
+                    {bt.winRatePct.toFixed(0)}%
                   </span>
                 )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold font-mono ${
+                  className={`${signalHudCollapsed ? "hidden sm:inline-block" : ""} px-1.5 py-0.5 rounded text-[9px] font-bold font-mono ${
                     isWaiting
                       ? "bg-tv-fg-muted/20 text-tv-fg-secondary"
                       : displayedSetup.status === "SL HIT"
@@ -5236,10 +5237,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       </div>
       )}
 
-      {/* Mobile Floating Compact Chart Controls (Aligned flush with collapsed MODEL pill at bottom-8) */}
+      {/* Mobile Floating Compact Chart Controls (Fixed at bottom-8 right-[92px] — never shifts when MODEL opens/closes) */}
       {replayMode !== "selecting" && (() => {
-        const modelExpandedOnMobile =
-          !signalHudCollapsed && isIndVisible("tradeLevels") && Boolean(displayedSetup) && !isMultiLayout;
         const showJump =
           rightOffset < -2 || Math.abs(yScaleFactor - 1) > 0.08 || Math.abs(yPanPrice) > 0.01;
 
@@ -5247,11 +5246,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           <div
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className={`sm:hidden absolute right-[94px] z-20 transition-all ${
-              modelExpandedOnMobile ? "bottom-[288px]" : "bottom-8"
-            }`}
+            className="sm:hidden absolute bottom-8 right-[92px] z-20"
           >
-            <div className="h-[32px] flex items-center gap-0.5 px-1 rounded-[10px] bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl">
+            <div className="h-[32px] flex items-center gap-0 px-1 rounded-[10px] bg-tv-surface/95 backdrop-blur-md border border-tv-border-strong shadow-2xl">
               {showJump && (
                 <>
                   <button
@@ -5259,11 +5256,11 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                     onClick={handleJumpToLatest}
                     title="Jump to latest candle & auto-fit scale"
                     aria-label="Jump to latest candle"
-                    className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+                    className="w-[23px] h-[24px] rounded-[6px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
                   >
                     <ChevronsRight className="w-3.5 h-3.5" />
                   </button>
-                  <div className="h-3.5 w-[1px] bg-tv-border/90 mx-0.5" />
+                  <div className="h-3.5 w-[1px] bg-tv-border/90 mx-[2px]" />
                 </>
               )}
               <button
@@ -5271,7 +5268,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 onClick={() => handleZoomStep("out")}
                 title="Zoom Out"
                 aria-label="Zoom Out"
-                className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+                className="w-[23px] h-[24px] rounded-[6px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
@@ -5280,17 +5277,17 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
                 onClick={() => handleZoomStep("in")}
                 title="Zoom In"
                 aria-label="Zoom In"
-                className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+                className="w-[23px] h-[24px] rounded-[6px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
-              <div className="h-3.5 w-[1px] bg-tv-border/90 mx-0.5" />
+              <div className="h-3.5 w-[1px] bg-tv-border/90 mx-[2px]" />
               <button
                 type="button"
                 onClick={handleResetView}
                 title="Reset chart view"
                 aria-label="Reset chart view"
-                className="w-[26px] h-[26px] rounded-[7px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
+                className="w-[23px] h-[24px] rounded-[6px] flex items-center justify-center text-tv-fg-secondary active:bg-tv-hover active:text-tv-fg transition"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
